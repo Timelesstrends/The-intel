@@ -213,12 +213,12 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         {/* Grid of Phases 1 to 14 (Condensed Institutional Cards) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {/* Phases 1–3 */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white">Phases 1–3 · Identification, Environment & Priced Expectations</span>
-              <span className="text-xs font-mono text-slate-400">{selectedEvent.date} · {selectedEvent.releaseTime}</span>
+              <span className="text-[11px] sm:text-xs font-mono text-slate-400 shrink-0">{selectedEvent.date} · {selectedEvent.releaseTime}</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 block text-[11px]">Phase 1 · Event</span>
                 <span className="font-mono font-semibold text-white block mt-0.5">{selectedEvent.shortName}</span>
@@ -245,18 +245,18 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
 
           {/* Phases 5–8 */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white">Phases 5–8 · Release, Components, Economics & Fed Reaction</span>
-              <span className="text-xs font-mono text-emerald-400 tabular-nums">
+              <span className="text-[11px] sm:text-xs font-mono text-emerald-400 tabular-nums shrink-0">
                 Surprise: {analysis.surpriseDelta >= 0 ? '+' : ''}{analysis.surpriseDelta}{selectedEvent.unit} ({analysis.surpriseMagnitude})
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 block text-[11px]">Phase 5 & 6 · Underlying Signal</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.underlyingSignal}</span>
-                <span className="text-[11px] text-slate-400 block mt-0.5">Verdict: {analysis.headlineVsComponentsVerdict}</span>
+                <span className="text-[11px] text-slate-400 block mt-0.5 break-words">Verdict: {analysis.headlineVsComponentsVerdict.replace(/_/g, ' ')}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 block text-[11px]">Phase 8 · Fed Reaction Function</span>
@@ -270,12 +270,12 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
 
           {/* Phases 9–12 */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white">Phases 9–12 · Yield, USD & Cross-Market Confirmation</span>
-              <span className="text-xs font-mono text-slate-300">{analysis.crossMarketConfirmation}</span>
+              <span className="text-[11px] sm:text-xs font-mono text-slate-300 shrink-0">{analysis.crossMarketConfirmation}</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 block text-[11px]">Phase 9 · Treasury</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.treasuryConfirmation}</span>
@@ -295,16 +295,16 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
 
           {/* Phases 13–14 */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white">Phases 13–14 · Second-Order Effects & Reaction Check</span>
-              <span className="text-xs font-mono text-slate-300">{analysis.marketReactionVsFundamental}</span>
+              <span className="text-[11px] sm:text-xs font-mono text-slate-300 shrink-0">{analysis.marketReactionVsFundamental}</span>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {analysis.secondOrderChain.slice(0, 4).map((step, i) => (
-                <div key={i} className="text-xs text-slate-300 flex items-center gap-2">
-                  <span className="font-mono text-slate-500">{i + 1}.</span>
-                  <span>{step}</span>
+                <div key={i} className="text-xs text-slate-300 flex items-start gap-2">
+                  <span className="font-mono text-slate-500 shrink-0">{i + 1}.</span>
+                  <span className="leading-snug">{step}</span>
                 </div>
               ))}
             </div>
@@ -314,8 +314,8 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         {/* Phase 15 & Phase 16 Interactive Execution & Invalidation Workbench */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {/* Phase 15 — Technical + Liquidity Analysis */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
               <div>
                 <span className="text-xs font-semibold text-white block">Phase 15 — Technical + Liquidity Analysis (Page 65)</span>
                 <span className="text-[11px] text-slate-400">Only after completing macro analysis should you move to the chart.</span>
@@ -323,7 +323,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               <select
                 value={selectedAssetTarget}
                 onChange={(e) => setSelectedAssetTarget(e.target.value as any)}
-                className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1 text-xs font-mono text-white"
+                className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white w-full sm:w-auto"
               >
                 <option value="XAUUSD">XAUUSD (Gold)</option>
                 <option value="NAS100">NAS100 (Nasdaq)</option>
@@ -332,7 +332,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {[
                 { key: 'htfLevels', label: 'Major PDH/PDL & HTF levels mapped' },
                 { key: 'liquiditySweep', label: 'Initial 5m liquidity sweep completed' },
@@ -345,14 +345,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   key={item.key}
                   type="button"
                   onClick={() => setTechChecks((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
-                  className={`p-2 rounded-lg border text-left text-xs flex items-center gap-2 transition cursor-pointer ${
+                  className={`p-2.5 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
                     techChecks[item.key]
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-white'
                       : 'bg-black/20 border-white/5 text-slate-400'
                   }`}
                 >
-                  <Check className={`w-3.5 h-3.5 shrink-0 ${techChecks[item.key] ? 'text-emerald-400' : 'text-slate-600'}`} />
-                  <span className="truncate">{item.label}</span>
+                  <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${techChecks[item.key] ? 'text-emerald-400' : 'text-slate-600'}`} />
+                  <span className="leading-snug">{item.label}</span>
                 </button>
               ))}
             </div>
@@ -365,7 +365,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                     key={model}
                     type="button"
                     onClick={() => setEntryModel(model)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer whitespace-nowrap truncate ${
+                    className={`px-2.5 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-medium border transition cursor-pointer whitespace-nowrap truncate ${
                       entryModel === model
                         ? 'bg-[#7C4DFF] border-[#7C4DFF] text-white'
                         : 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
@@ -379,21 +379,21 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
 
           {/* Phase 16 — Trade Invalidation */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white block">Phase 16 — Trade Invalidation ("What Would Prove Me Wrong?")</span>
               <span className="text-[11px] text-amber-400">«If the market invalidates the thesis: Exit. Reassess. Do not defend the trade.»</span>
             </div>
             <div className="space-y-2 text-xs">
-              <div className="p-2 rounded-lg bg-black/30 border border-white/5">
+              <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 font-medium">Yield Invalidation: </span>
                 <span className="text-slate-200">{analysis.invalidationCriteria.yields}</span>
               </div>
-              <div className="p-2 rounded-lg bg-black/30 border border-white/5">
+              <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 font-medium">USD Invalidation: </span>
                 <span className="text-slate-200">{analysis.invalidationCriteria.usd}</span>
               </div>
-              <div className="p-2 rounded-lg bg-black/30 border border-white/5">
+              <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
                 <span className="text-slate-400 font-medium">Technical Invalidation: </span>
                 <span className="text-slate-200">{analysis.invalidationCriteria.technical}</span>
               </div>
@@ -411,8 +411,8 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         </div>
 
         {/* Phase 17 — Final Macro Score Interactive 10-Factor Matrix (Page 67) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
+        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/10 pb-3">
             <div>
               <span className="text-xs font-semibold text-white block">
                 Phase 17 — Final Macro Score Matrix (-2 to +2 per Factor · Total / 20)
@@ -421,11 +421,11 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                 Auto-scored from {selectedEvent.shortName} & Cross-Market Yields. Click any score (-2 to +2) to override.
               </span>
             </div>
-            <div className="flex items-center gap-3">
-              <div className="text-right">
+            <div className="flex items-center justify-between sm:justify-end gap-3 bg-black/25 sm:bg-transparent p-2.5 sm:p-0 rounded-lg border border-white/5 sm:border-0">
+              <div className="text-left sm:text-right">
                 <span className="text-[11px] text-slate-400 block">Total Macro Score</span>
                 <span
-                  className={`text-lg font-mono font-bold tabular-nums ${
+                  className={`text-base sm:text-lg font-mono font-bold tabular-nums ${
                     analysis.totalScore >= 5
                       ? 'text-emerald-400'
                       : analysis.totalScore <= -5
@@ -448,13 +448,13 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               return (
                 <div
                   key={item.key}
-                  className="p-2.5 rounded-lg bg-black/30 border border-white/5 flex items-center justify-between gap-2"
+                  className="p-2.5 rounded-lg bg-black/30 border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <span className="text-xs font-medium text-white block truncate">{item.label}</span>
-                    <span className="text-[10px] text-slate-400 block truncate">{item.hint}</span>
+                    <span className="text-xs font-medium text-white block">{item.label}</span>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">{item.hint}</span>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="grid grid-cols-5 sm:flex items-center gap-1 shrink-0 w-full sm:w-auto">
                     {([-2, -1, 0, 1, 2] as const).map((val) => {
                       const active = currentVal === val;
                       return (
@@ -462,7 +462,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                           key={val}
                           type="button"
                           onClick={() => setCustomScores((prev) => ({ ...prev, [item.key]: val }))}
-                          className={`w-7 h-7 rounded font-mono text-xs font-semibold transition cursor-pointer tabular-nums ${
+                          className={`h-7 sm:w-7 rounded font-mono text-xs font-semibold transition cursor-pointer tabular-nums ${
                             active
                               ? val > 0
                                 ? 'bg-emerald-500 text-slate-950'
@@ -486,20 +486,20 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         {/* Phase 18 & Phase 19 — Final Decision & Post-Event Review */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {/* Phase 18 — Final Decision */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white">Phase 18 — Final Institutional Decision (Page 68)</span>
-              <span className="text-xs font-mono text-emerald-400 tabular-nums">
+              <span className="text-xs font-mono text-emerald-400 tabular-nums shrink-0">
                 Confidence: {analysis.confidencePercent}%
               </span>
             </div>
-            <div className="space-y-1.5 text-xs text-slate-300">
+            <div className="space-y-1.5 text-xs text-slate-300 leading-relaxed">
               <div><strong className="text-white">The data tells me:</strong> {selectedEvent.shortName} printed {analysis.effectiveActual}{selectedEvent.unit} ({analysis.surpriseMagnitude} surprise), signaling {analysis.underlyingSignal.toLowerCase()} conditions.</div>
               <div><strong className="text-white">The Fed is likely to:</strong> Shift posture to {analysis.fedBias}.</div>
               <div><strong className="text-white">Yields & USD are likely to:</strong> Treasury confirmation is {analysis.treasuryConfirmation}; USD bias is {analysis.assetBiases.usd}.</div>
               <div><strong className="text-white">Gold, Nasdaq & US30:</strong> Gold ({analysis.assetBiases.gold}) · Nasdaq ({analysis.assetBiases.nasdaq}) · US30 ({analysis.assetBiases.us30}).</div>
             </div>
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10">
+            <div className="pt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-white/10">
               <div className="text-xs">
                 <span className="text-slate-400">Protocol Action: </span>
                 <span className="font-mono font-bold text-white uppercase">{analysis.recommendedAction} ({selectedAssetTarget})</span>
@@ -520,7 +520,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                     notes: `[19-Phase Macro Protocol] Event: ${selectedEvent.shortName} (${analysis.effectiveActual}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit}). Score: ${analysis.totalScore}/20 (${analysis.fedBias}). Entry Model: ${entryModel}. Invalidation: ${customInvalidationLevel || analysis.invalidationCriteria.yields}`
                   });
                 }}
-                className="px-3.5 py-2 rounded-lg bg-[#7C4DFF] hover:bg-[#6c3ce8] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto px-3.5 py-2 rounded-lg bg-[#7C4DFF] hover:bg-[#6c3ce8] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap text-center"
               >
                 Log 19-Phase Setup to Trade Journal
               </button>
@@ -528,12 +528,12 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
 
           {/* Phase 19 — Post-Event Review */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-white block">Phase 19 — Post-Event Review & Debrief (Page 69–70)</span>
               <span className="text-[11px] text-slate-400">Complete after the 15–30 minute fundamental repricing wave settles.</span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {[
                 { key: 'thesisCorrect', label: 'Initial macro thesis accurate' },
                 { key: 'reactionLogical', label: 'Market reaction logical' },
@@ -546,14 +546,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   key={chk.key}
                   type="button"
                   onClick={() => setPostReviewChecks((p) => ({ ...p, [chk.key]: !p[chk.key] }))}
-                  className={`p-2 rounded-lg border text-left text-xs flex items-center gap-2 transition cursor-pointer ${
+                  className={`p-2.5 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
                     postReviewChecks[chk.key]
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-white'
                       : 'bg-black/20 border-white/5 text-slate-400'
                   }`}
                 >
-                  <Check className={`w-3.5 h-3.5 shrink-0 ${postReviewChecks[chk.key] ? 'text-emerald-400' : 'text-slate-600'}`} />
-                  <span className="truncate">{chk.label}</span>
+                  <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${postReviewChecks[chk.key] ? 'text-emerald-400' : 'text-slate-600'}`} />
+                  <span className="leading-snug">{chk.label}</span>
                 </button>
               ))}
             </div>
@@ -585,7 +585,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
     return (
       <div className="space-y-4">
         {/* 4 Macroeconomic Regimes Grid (Page 5) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
             <div>
               <span className="text-xs text-slate-400">Part I · Page 5</span>
@@ -609,14 +609,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                       : 'bg-black/30 border-white/10'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                     <span className="text-xs font-bold text-white">{reg.name}</span>
-                    <span className="text-xs font-mono text-slate-300">
+                    <span className="text-[11px] font-mono text-slate-300 shrink-0">
                       Growth {reg.growthDirection === 'UP' ? '↑' : '↓'} · Inflation {reg.inflationDirection === 'UP' ? '↑' : '↓'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-300 mt-1.5">{reg.summary}</p>
-                  <div className="mt-2 pt-2 border-t border-white/5 grid grid-cols-2 gap-2 text-xs">
+                  <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{reg.summary}</p>
+                  <div className="mt-2 pt-2 border-t border-white/5 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                     <div>
                       <span className="text-[11px] text-emerald-400 font-medium block">BEST FOR:</span>
                       <span className="text-slate-200">{reg.bestFor.join(', ')}</span>
@@ -626,7 +626,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                       <span className="text-slate-300">{reg.avoid.join(', ')}</span>
                     </div>
                   </div>
-                  <div className="mt-2 text-[11px] text-slate-400">
+                  <div className="mt-2 text-[11px] text-slate-400 leading-relaxed">
                     <strong className="text-slate-200">Fed & Strategy:</strong> {reg.fedPosture} — {reg.tradingApproach}
                   </div>
                 </div>
@@ -637,7 +637,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
 
         {/* Interactive Conflicting Signals Resolver (Pages 71–73) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
               <span className="text-xs text-slate-400">Part VI · Pages 51–56 & 71–73</span>
               <h3 className="text-sm font-bold text-white">Interactive Conflicting Signals Matrix (CPI × NFP)</h3>
@@ -646,7 +646,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <span className="text-xs text-slate-400 block mb-1">1. Inflation Signal (CPI / PCE)</span>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -693,35 +693,35 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
 
             <div className="p-3.5 rounded-xl bg-black/40 border border-white/10 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                 <span className="text-xs font-bold text-white">{activeConflictScenario.title}</span>
-                <span className="text-xs font-mono text-amber-400">{activeConflictScenario.regimeDiagnosis}</span>
+                <span className="text-xs font-mono text-amber-400 shrink-0">{activeConflictScenario.regimeDiagnosis}</span>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">{activeConflictScenario.fedDilemma}</p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-xs">
-                <div className="p-2 rounded bg-white/5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+                <div className="p-2.5 rounded bg-white/5">
                   <span className="text-slate-400 block text-[11px]">Yields</span>
                   <span className="font-mono font-semibold text-white">{activeConflictScenario.marketReactions.yields.direction}</span>
-                  <span className="text-[10px] text-slate-400 block">{activeConflictScenario.marketReactions.yields.note}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">{activeConflictScenario.marketReactions.yields.note}</span>
                 </div>
-                <div className="p-2 rounded bg-white/5">
+                <div className="p-2.5 rounded bg-white/5">
                   <span className="text-slate-400 block text-[11px]">USD (DXY)</span>
                   <span className="font-mono font-semibold text-white">{activeConflictScenario.marketReactions.usd.direction}</span>
-                  <span className="text-[10px] text-slate-400 block">{activeConflictScenario.marketReactions.usd.note}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">{activeConflictScenario.marketReactions.usd.note}</span>
                 </div>
-                <div className="p-2 rounded bg-white/5">
+                <div className="p-2.5 rounded bg-white/5">
                   <span className="text-slate-400 block text-[11px]">Gold (XAUUSD)</span>
                   <span className="font-mono font-semibold text-emerald-400">{activeConflictScenario.marketReactions.gold.direction}</span>
-                  <span className="text-[10px] text-slate-400 block">{activeConflictScenario.marketReactions.gold.note}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">{activeConflictScenario.marketReactions.gold.note}</span>
                 </div>
-                <div className="p-2 rounded bg-white/5">
+                <div className="p-2.5 rounded bg-white/5">
                   <span className="text-slate-400 block text-[11px]">Nasdaq (US100)</span>
                   <span className="font-mono font-semibold text-white">{activeConflictScenario.marketReactions.nasdaq.direction}</span>
-                  <span className="text-[10px] text-slate-400 block">{activeConflictScenario.marketReactions.nasdaq.note}</span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">{activeConflictScenario.marketReactions.nasdaq.note}</span>
                 </div>
-                <div className="p-2 rounded bg-white/5 col-span-2">
+                <div className="p-2.5 rounded bg-white/5 sm:col-span-2">
                   <span className="text-slate-400 block text-[11px]">Institutional Playbook</span>
-                  <span className="font-medium text-white">{activeConflictScenario.bestTradeSetup}</span>
+                  <span className="font-medium text-white leading-snug block mt-0.5">{activeConflictScenario.bestTradeSetup}</span>
                 </div>
               </div>
             </div>
@@ -730,25 +730,25 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           {/* Positioning Extremes Squeeze Simulator & FOMC Forward Guidance Decoder */}
           <div className="space-y-3">
             {/* Positioning Extremes (Pages 73–74) */}
-            <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+            <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
                 <div>
                   <span className="text-xs text-slate-400">Part VII · Pages 73–74</span>
                   <h3 className="text-sm font-bold text-white">Positioning Extremes & Squeeze Calculator</h3>
                 </div>
-                <span className="text-xs font-mono text-white tabular-nums">{positioningExtremePct}% Skew</span>
+                <span className="text-xs font-mono text-white tabular-nums shrink-0">{positioningExtremePct}% Skew</span>
               </div>
 
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center justify-between">
+              <div className="space-y-2.5 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                   <span className="text-slate-400">Pre-Event Crowd Positioning (% One-Way):</span>
-                  <div className="flex gap-1.5">
+                  <div className="grid grid-cols-2 sm:flex gap-1.5">
                     {(['DOVISH', 'HAWKISH'] as const).map((dir) => (
                       <button
                         key={dir}
                         type="button"
                         onClick={() => setPositionedDirection(dir)}
-                        className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                        className={`px-2.5 py-1.5 sm:py-1 rounded text-xs font-medium cursor-pointer text-center ${
                           positionedDirection === dir ? 'bg-[#7C4DFF] text-white' : 'bg-white/5 text-slate-400'
                         }`}
                       >
@@ -765,15 +765,15 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   onChange={(e) => setPositioningExtremePct(Number(e.target.value))}
                   className="w-full accent-[#7C4DFF]"
                 />
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-1">
                   <span className="text-slate-400">Actual Release / Fed Outcome:</span>
-                  <div className="flex gap-1.5">
+                  <div className="grid grid-cols-3 sm:flex gap-1.5">
                     {(['DOVISH', 'NEUTRAL', 'HAWKISH'] as const).map((out) => (
                       <button
                         key={out}
                         type="button"
                         onClick={() => setActualFedOutcome(out)}
-                        className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                        className={`px-2.5 py-1.5 sm:py-1 rounded text-xs font-medium cursor-pointer text-center ${
                           actualFedOutcome === out ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-white/5 text-slate-400'
                         }`}
                       >
@@ -783,7 +783,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-slate-200 mt-2">
+                <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-slate-200 mt-2 leading-relaxed">
                   {positionedDirection === 'DOVISH' && actualFedOutcome === 'DOVISH' && (
                     <span><strong className="text-amber-400">Small Rally / Buy-the-Rumor Sell-the-Fact:</strong> {positioningExtremePct}% already bought the dovish outcome. Upside is muted because expectations were already priced in.</span>
                   )}
@@ -807,7 +807,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
 
             {/* FOMC Forward Guidance Decoder (Page 11) */}
-            <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-2.5">
+            <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-2.5">
               <span className="text-xs font-bold text-white block">FOMC Forward Guidance & Balance Sheet Decoder (Page 11)</span>
               <div className="flex flex-wrap gap-1.5">
                 {Object.entries(fomcPhrases).map(([key, item]) => (
@@ -815,7 +815,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setSelectedFomcPhrase(key)}
-                    className={`px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer ${
+                    className={`px-2.5 py-1.5 sm:py-1 rounded-lg text-xs border transition cursor-pointer text-left ${
                       selectedFomcPhrase === key
                         ? 'bg-[#7C4DFF] border-[#7C4DFF] text-white font-medium'
                         : 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
@@ -825,10 +825,10 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 text-xs space-y-1">
-                <div className="flex items-center justify-between">
+              <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 text-xs space-y-1 leading-relaxed">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-white">{activePhrase.phrase}</span>
-                  <span className="font-mono text-emerald-400">{activePhrase.bias}</span>
+                  <span className="font-mono text-emerald-400 shrink-0">{activePhrase.bias}</span>
                 </div>
                 <p className="text-slate-300">{activePhrase.meaning}</p>
                 <p className="text-slate-400"><strong className="text-slate-200">Yield & Asset Impact:</strong> {activePhrase.yieldImpact} → {activePhrase.assetImpact}</p>
@@ -850,59 +850,61 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
     return (
       <div className="space-y-4">
         {/* Live 5-Minute Anti-Whipsaw / Liquidity Grab Guard (Pages 75–76) */}
-        <div className="bg-[#0E131F] border border-amber-500/30 rounded-xl p-4 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+        <div className="bg-[#0E131F] border border-amber-500/30 rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3.5">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-amber-400 font-medium">
-              <Clock className="w-4 h-4" />
+              <Clock className="w-4 h-4 shrink-0" />
               <span>Page 75–76 Execution Rule · Mandatory 5-Minute Post-Release Stand-Down</span>
             </div>
-            <h3 className="text-sm font-bold text-white">
+            <h3 className="text-xs sm:text-sm font-bold text-white leading-snug">
               "The First Move Is Often WRONG (Liquidity Grab). The Second Move (15–30 min) Is Often RIGHT (Fundamental Repricing)."
             </h3>
-            <p className="text-xs text-slate-300">
+            <p className="text-xs text-slate-300 leading-relaxed">
               In the first 5 minutes after {selectedEvent.shortName}, algorithmic stop-hunts and spread widening dominate. Wait for 2Y/10Y Real Yields and DXY to confirm before executing.
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0 bg-black/40 border border-white/10 p-3 rounded-xl">
-            <div className="text-right">
+          <div className="w-full lg:w-auto flex flex-wrap items-center justify-between sm:justify-start gap-2.5 shrink-0 bg-black/40 border border-white/10 p-3 rounded-xl">
+            <div className="text-left sm:text-right">
               <span className="text-[10px] font-mono text-slate-400 block">ANTI-WHIPSAW TIMER</span>
               <span className="text-xl font-mono font-bold text-amber-400 tabular-nums">
                 {formatTimer(fiveMinTimerSeconds)}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setFiveMinTimerRunning((r) => !r)}
-              className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition cursor-pointer whitespace-nowrap"
-            >
-              {fiveMinTimerRunning ? 'Pause' : 'Start 5m Guard'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFiveMinTimerRunning(false);
-                setFiveMinTimerSeconds(300);
-              }}
-              className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 transition cursor-pointer"
-              title="Reset 5-Minute Timer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            {onTriggerTerminalLock && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  onTriggerTerminalLock(
-                    5,
-                    `Macro News First-5-Minute Liquidity Sweep Lockout for ${selectedEvent.shortName}`
-                  )
-                }
-                className="px-3 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                onClick={() => setFiveMinTimerRunning((r) => !r)}
+                className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition cursor-pointer whitespace-nowrap"
               >
-                Lock MT4/MT5 (5m)
+                {fiveMinTimerRunning ? 'Pause' : 'Start 5m Guard'}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => {
+                  setFiveMinTimerRunning(false);
+                  setFiveMinTimerSeconds(300);
+                }}
+                className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                title="Reset 5-Minute Timer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              {onTriggerTerminalLock && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onTriggerTerminalLock(
+                      5,
+                      `Macro News First-5-Minute Liquidity Sweep Lockout for ${selectedEvent.shortName}`
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                >
+                  Lock MT4/MT5 (5m)
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -948,7 +950,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               ]
             }
           ].map((col) => (
-            <div key={col.id} className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-2.5">
+            <div key={col.id} className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-2.5">
               <div className="border-b border-white/10 pb-2">
                 <span className="text-[11px] text-slate-400 block">{col.sub}</span>
                 <h4 className="text-xs font-bold text-white">{col.title}</h4>
@@ -962,14 +964,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                       key={k}
                       type="button"
                       onClick={() => toggleChecklist(k)}
-                      className={`w-full p-2 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
+                      className={`w-full p-2.5 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
                         checked
                           ? 'bg-emerald-500/10 border-emerald-500/30 text-white'
                           : 'bg-black/20 border-white/5 text-slate-300 hover:text-white'
                       }`}
                     >
                       <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${checked ? 'text-emerald-400' : 'text-slate-600'}`} />
-                      <span>{item}</span>
+                      <span className="leading-snug">{item}</span>
                     </button>
                   );
                 })}
@@ -979,7 +981,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         </div>
 
         {/* Part II & Part IV — Core Economic Indicator Deep Encyclopedia & Checklists (Pages 6–42) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-4">
+        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
             <div>
               <span className="text-xs text-slate-400">Part II & Part IV · Pages 6–42</span>
@@ -1009,7 +1011,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                 <h4 className="text-sm font-bold text-white">{activeGuide.title}</h4>
                 <p className="text-slate-400 mt-0.5">Also Called: {activeGuide.alsoCalled} · Derived Via: {activeGuide.derivedVia}</p>
               </div>
-              <div className="p-3 rounded-lg bg-black/30 border border-white/5 space-y-1.5">
+              <div className="p-3 rounded-lg bg-black/30 border border-white/5 space-y-1.5 leading-relaxed">
                 <div><strong className="text-white">Why Traders Care:</strong> <span className="text-slate-300">{activeGuide.whyTradersCare}</span></div>
                 <div><strong className="text-emerald-400">Hot / Beat Chain:</strong> <span className="font-mono text-slate-200">{activeGuide.tradingRelationshipHot}</span></div>
                 <div><strong className="text-sky-400">Cool / Miss Chain:</strong> <span className="font-mono text-slate-200">{activeGuide.tradingRelationshipCool}</span></div>
@@ -1021,9 +1023,9 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               <div className="space-y-1">
                 <span className="text-xs font-semibold text-white block">Critical Sub-Components to Watch:</span>
                 {activeGuide.watchComponents.map((w, i) => (
-                  <div key={i} className="text-slate-300 flex items-center gap-2">
-                    <span className="text-emerald-400">·</span>
-                    <span>{w}</span>
+                  <div key={i} className="text-slate-300 flex items-start gap-2">
+                    <span className="text-emerald-400 shrink-0">·</span>
+                    <span className="leading-snug">{w}</span>
                   </div>
                 ))}
               </div>
@@ -1042,14 +1044,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                           key={cKey}
                           type="button"
                           onClick={() => toggleChecklist(cKey)}
-                          className={`w-full p-2 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
+                          className={`w-full p-2.5 rounded-lg border text-left text-xs flex items-start gap-2 transition cursor-pointer ${
                             isDone
                               ? 'bg-emerald-500/10 border-emerald-500/30 text-white'
                               : 'bg-black/20 border-white/5 text-slate-300 hover:text-white'
                           }`}
                         >
                           <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${isDone ? 'text-emerald-400' : 'text-slate-600'}`} />
-                          <span>{q}</span>
+                          <span className="leading-snug">{q}</span>
                         </button>
                       );
                     })}
@@ -1068,9 +1070,9 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
   // ============================================================================
   return (
     <div className="space-y-4">
-      <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-2">
+      <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-2">
         <span className="text-xs text-emerald-400 font-medium">Institutional Macro Architecture · Pro Recommendations</span>
-        <h3 className="text-base font-bold text-white">
+        <h3 className="text-sm sm:text-base font-bold text-white">
           6 High-Edge Additions Built & Recommended for News Event Traders
         </h3>
         <p className="text-xs text-slate-300 leading-relaxed">
@@ -1133,14 +1135,14 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               })
           }
         ].map((card, i) => (
-          <div key={i} className="bg-[#0E131F] border border-white/10 rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div key={i} className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between space-y-3">
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="text-xs font-bold text-white">{card.num}</h4>
-                <span className="text-[11px] font-mono text-slate-400">{card.tag}</span>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1">
+                <h4 className="text-xs font-bold text-white leading-snug">{card.num}</h4>
+                <span className="text-[11px] font-mono text-slate-400 shrink-0">{card.tag}</span>
               </div>
-              <p className="text-xs text-slate-400"><strong className="text-slate-200">The Trap:</strong> {card.problem}</p>
-              <p className="text-xs text-slate-300"><strong className="text-emerald-400">Institutional Edge:</strong> {card.solution}</p>
+              <p className="text-xs text-slate-400 leading-relaxed"><strong className="text-slate-200">The Trap:</strong> {card.problem}</p>
+              <p className="text-xs text-slate-300 leading-relaxed"><strong className="text-emerald-400">Institutional Edge:</strong> {card.solution}</p>
             </div>
             {card.actionLabel && card.onAction && (
               <button
