@@ -1,0 +1,6 @@
+{
+  "name": "The Intel",
+  "description": "A premium macro news event terminal, behavioral control, and discipline coaching system for traders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

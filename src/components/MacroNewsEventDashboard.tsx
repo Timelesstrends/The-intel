@@ -1,0 +1,1520 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Calendar,
+  RefreshCw,
+  TrendingUp,
+  TrendingDown,
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Sliders,
+  ArrowRight,
+  Clock,
+  Search,
+  Layers,
+  Shield,
+  Zap,
+  Target,
+  BarChart3,
+  BookOpen,
+  Compass
+} from 'lucide-react';
+import {
+  INITIAL_MACRO_EVENTS,
+  MACRO_REGIMES,
+  MacroNewsEvent,
+  MacroScoreBreakdown,
+  computeEventMacroAnalysis,
+  MacroRegimeId
+} from '../data/macroProtocolData';
+import { MacroProtocolWorkbench } from './macro/MacroProtocolWorkbench';
+import { getApiUrl } from '../lib/api';
+
+interface MacroNewsEventDashboardProps {
+  onLogMacroTrade: (payload: {
+    asset: string;
+    direction: 'Buy' | 'Sell';
+    notes: string;
+    riskReward: string;
+  }) => void;
+  onTriggerTerminalLock?: (minutes: number, reason: string) => void;
+}
+
+export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = ({
+  onLogMacroTrade,
+  onTriggerTerminalLock
+}) => {
+  const [events, setEvents] = useState<MacroNewsEvent[]>(() => {
+    try {
+      // Remove stale v2 cache that held old placeholder numbers
+      localStorage.removeItem('psychetrade_macro_events_v2');
+      const saved = localStorage.getItem('psychetrade_macro_events_v4_live');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length >= 10 && parsed[0]?.isLiveSynced) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_MACRO_EVENTS;
+  });
+  const [selectedEventId, setSelectedEventId] = useState<string>(INITIAL_MACRO_EVENTS[0].id);
+  const [calendarViewMode, setCalendarViewMode] = useState<'CORE_19_PHASE' | 'FULL_LIVE_FEED'>('CORE_19_PHASE');
+  const [activeSubTab, setActiveSubTab] = useState<
+    'snapshot' | 'protocol' | 'regimes' | 'checklists' | 'suggestions'
+  >('snapshot');
+
+  // Persist events whenever updated automatically or manually
+  useEffect(() => {
+    try {
+      localStorage.setItem('psychetrade_macro_events_v4_live', JSON.stringify(events));
+    } catch {
+      // ignore quota errors
+    }
+  }, [events]);
+
+  // Live USD Feed from official TradingView / BLS / BEA / Fed calendar
+  const [liveWeeklyFeed, setLiveWeeklyFeed] = useState<
+    Array<{
+      id: string;
+      matchedCoreId: string | null;
+      title: string;
+      period?: string;
+      sourceAgency?: string;
+      category?: string;
+      impact: string;
+      dateIso: string;
+      releaseDate: string;
+      releaseTime: string;
+      status: 'RELEASED' | 'UPCOMING';
+      actualNum: number | null;
+      forecastNum: number | null;
+      previousNum: number | null;
+      unit?: string;
+      rawActual: string | null;
+      rawForecast: string | null;
+      rawPrevious: string | null;
+      companionComponents?: Array<{
+        id: string;
+        name: string;
+        actual: number;
+        forecast: number;
+        previous: number;
+        unit: string;
+        weight: 'CRITICAL' | 'HIGH' | 'MEDIUM';
+        higherIsHawkish: boolean;
+        interpretationNote: string;
+      }>;
+    }>
+  >([]);
+
+  // Live Web Search Grounding Sync state
+  const [isWebSyncing, setIsWebSyncing] = useState<boolean>(false);
+  const [webSyncNotice, setWebSyncNotice] = useState<string | null>(null);
+  const [webSyncSources, setWebSyncSources] = useState<Array<{ uri: string; title?: string }>>([]);
+
+  // Calendar filtering states
+  const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'RELEASED' | 'UPCOMING' | 'CRITICAL'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // What-If Live Release Simulator override
+  const [simulatedActual, setSimulatedActual] = useState<number | null>(null);
+  const [customScores, setCustomScores] = useState<Partial<MacroScoreBreakdown>>({});
+
+  // Auto-Fetch Live Telemetry States
+  const [autoPollEnabled, setAutoPollEnabled] = useState<boolean>(true);
+  const [isFetchingFeed, setIsFetchingFeed] = useState<boolean>(false);
+  const [lastFetchedAt, setLastFetchedAt] = useState<string>('Just now');
+  const [feedSource, setFeedSource] = useState<string>('Institutional Macro Telemetry Stream');
+  const [liveTelemetry, setLiveTelemetry] = useState<{
+    us2y: { before: number; after: number; changeBps: number };
+    us10y: { before: number; after: number; changeBps: number };
+    realYield10y: { before: number; after: number; changeBps: number };
+    yieldCurve2s10s: { before: number; after: number; changeBps: number; state: string };
+    dxy: { before: number; after: number; changePct: number };
+    gold: { before: number; after: number; changePct: number };
+    nasdaq: { before: number; after: number; changePct: number };
+    us30: { before: number; after: number; changePct: number };
+    fedWatch: {
+      currentTargetRange: string;
+      nextMeetingDate: string;
+      prob25bpCut: number;
+      probHold: number;
+      impliedTerminalRate: number;
+      qtStatus: string;
+    };
+    activeRegime: MacroRegimeId;
+  }>({
+    us2y: { before: 4.84, after: 4.79, changeBps: -5 },
+    us10y: { before: 5.24, after: 5.27, changeBps: 3 },
+    realYield10y: { before: 2.95, after: 2.91, changeBps: -4 },
+    yieldCurve2s10s: { before: 40, after: 48, changeBps: 8, state: 'Steepening' },
+    dxy: { before: 101.93, after: 102.29, changePct: 0.35 },
+    gold: { before: 4162.3, after: 4136.7, changePct: -0.62 },
+    nasdaq: { before: 30409, after: 31160, changePct: 2.47 },
+    us30: { before: 50906, after: 51180, changePct: 0.54 },
+    fedWatch: {
+      currentTargetRange: '3.75% - 4.00%',
+      nextMeetingDate: '2026-10-28',
+      prob25bpCut: 44,
+      probHold: 56,
+      impliedTerminalRate: 3.75,
+      qtStatus: 'Fed Funds Upper Target 4.00% (FRED DFEDTARU)'
+    },
+    activeRegime: 'REFLATION'
+  });
+
+  // Institutional AI / Strategist Desk Brief state
+  const [deskBrief, setDeskBrief] = useState<string>('');
+  const [isGeneratingBrief, setIsGeneratingBrief] = useState<boolean>(false);
+
+  const selectedEvent = useMemo(
+    () => events.find((e) => e.id === selectedEventId) || events[0],
+    [events, selectedEventId]
+  );
+
+  // Reset simulatedActual when switching events
+  useEffect(() => {
+    setSimulatedActual(null);
+    setCustomScores({});
+    setDeskBrief('');
+  }, [selectedEventId]);
+
+  // Compute full 19-Phase & Snapshot Analysis
+  const analysis = useMemo(
+    () => computeEventMacroAnalysis(selectedEvent, simulatedActual, customScores),
+    [selectedEvent, simulatedActual, customScores]
+  );
+
+  // Automatic Data Fetcher Function (Cross-Market Quotes + Live Weekly Calendar Progression)
+  const fetchMacroTelemetry = async () => {
+    try {
+      setIsFetchingFeed(true);
+      const res = await fetch(getApiUrl('/api/macro-terminal-feed'));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.success && data.crossMarketQuotes) {
+        const q = data.crossMarketQuotes;
+        setLiveTelemetry({
+          us2y: q.us2y,
+          us10y: q.us10y,
+          realYield10y: q.realYield10y,
+          yieldCurve2s10s: q.yieldCurve2s10s,
+          dxy: q.dxy,
+          gold: q.gold,
+          nasdaq: q.nasdaq,
+          us30: q.us30,
+          fedWatch: data.fedWatch || liveTelemetry.fedWatch,
+          activeRegime: (data.regimeDetection?.activeRegime as MacroRegimeId) || 'REFLATION'
+        });
+        setFeedSource(data.source || 'Live Exchange + Treasury Feed');
+        setLastFetchedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+
+        // Automatically merge live USD economic calendar progression into events
+        if (Array.isArray(data.liveCalendarUpdates) && data.liveCalendarUpdates.length > 0) {
+          setLiveWeeklyFeed(data.liveCalendarUpdates);
+          const hydrationMap = data.coreHydrationMap || {};
+
+          setEvents((prevEvents) =>
+            prevEvents.map((ev) => {
+              const liveMatch =
+                hydrationMap[ev.id] ||
+                data.liveCalendarUpdates.find((u: any) => u.matchedCoreId === ev.id);
+
+              if (!liveMatch) {
+                return {
+                  ...ev,
+                  crossMarket: {
+                    ...ev.crossMarket,
+                    us2y: { before: q.us2y.before, after: q.us2y.after },
+                    us10y: { before: q.us10y.before, after: q.us10y.after },
+                    realYield10y: { before: q.realYield10y.before, after: q.realYield10y.after },
+                    dxy: { before: q.dxy.before, after: q.dxy.after },
+                    gold: { before: q.gold.before, after: q.gold.after },
+                    nasdaq: { before: q.nasdaq.before, after: q.nasdaq.after },
+                    us30: { before: q.us30.before, after: q.us30.after }
+                  }
+                };
+              }
+
+              const updatedActual =
+                liveMatch.actualNum !== null ? liveMatch.actualNum : ev.actual;
+              const updatedForecast =
+                liveMatch.forecastNum !== null ? liveMatch.forecastNum : ev.forecast;
+              const updatedPrevious =
+                liveMatch.previousNum !== null ? liveMatch.previousNum : ev.previous;
+              const updatedStatus: 'RELEASED' | 'UPCOMING' =
+                liveMatch.actualNum !== null ? 'RELEASED' : liveMatch.status;
+
+              return {
+                ...ev,
+                date: liveMatch.releaseDate || ev.date,
+                releaseTime: liveMatch.releaseTime || ev.releaseTime,
+                period: liveMatch.period || ev.period,
+                sourceAgency: liveMatch.sourceAgency || ev.sourceAgency,
+                status: updatedStatus,
+                actual: updatedActual,
+                forecast: updatedForecast,
+                previous: updatedPrevious,
+                whisperNumber:
+                  liveMatch.forecastNum !== null
+                    ? Number((liveMatch.forecastNum + (ev.whisperNumber - ev.forecast)).toFixed(2))
+                    : ev.whisperNumber,
+                crossMarket: {
+                  ...ev.crossMarket,
+                  us2y: { before: q.us2y.before, after: q.us2y.after },
+                  us10y: { before: q.us10y.before, after: q.us10y.after },
+                  realYield10y: { before: q.realYield10y.before, after: q.realYield10y.after },
+                  dxy: { before: q.dxy.before, after: q.dxy.after },
+                  gold: { before: q.gold.before, after: q.gold.after },
+                  nasdaq: { before: q.nasdaq.before, after: q.nasdaq.after },
+                  us30: { before: q.us30.before, after: q.us30.after }
+                }
+              };
+            })
+          );
+        }
+      }
+    } catch {
+      // Silent resilience
+    } finally {
+      setIsFetchingFeed(false);
+    }
+  };
+
+  // Dynamically open ANY event from the Full Live USD Economic Calendar in the 19-Phase Snapshot Analyzer
+  const handleSelectLiveFeedItem = (item: (typeof liveWeeklyFeed)[number]) => {
+    if (item.matchedCoreId && events.some((e) => e.id === item.matchedCoreId)) {
+      setSelectedEventId(item.matchedCoreId);
+      return;
+    }
+
+    // Check if we already synthesized this live event
+    const customId = `custom_${item.id}`;
+    if (events.some((e) => e.id === customId)) {
+      setSelectedEventId(customId);
+      return;
+    }
+
+    const forecastVal =
+      item.forecastNum !== null
+        ? item.forecastNum
+        : item.previousNum !== null
+        ? item.previousNum
+        : item.actualNum !== null
+        ? item.actualNum
+        : 0;
+    const prevVal = item.previousNum !== null ? item.previousNum : forecastVal;
+    const unitVal = item.unit || '';
+    const tLower = item.title.toLowerCase();
+    const higherIsHawkish = !tLower.includes('unemployment') && !tLower.includes('claims');
+
+    const synthesized: MacroNewsEvent = {
+      id: customId,
+      code: 'CUSTOM',
+      title: `${item.title}${item.period ? ` (${item.period})` : ''} — Official U.S. Release`,
+      shortName: `${item.title}${item.period ? ` (${item.period})` : ''}`,
+      date: item.releaseDate,
+      releaseTime: item.releaseTime,
+      country: 'USD',
+      importance: item.impact === 'CRITICAL' ? 'Critical' : 'High',
+      category: tLower.includes('price') || tLower.includes('inflation') || tLower.includes('cpi') || tLower.includes('ppi') || tLower.includes('pce')
+        ? 'Inflation'
+        : tLower.includes('job') || tLower.includes('payroll') || tLower.includes('employment') || tLower.includes('claims')
+        ? 'Employment'
+        : tLower.includes('fed') || tLower.includes('fomc') || tLower.includes('rate')
+        ? 'Monetary Policy'
+        : tLower.includes('gdp')
+        ? 'Economic Growth'
+        : tLower.includes('ism') || tLower.includes('manufacturing') || tLower.includes('factory') || tLower.includes('industrial')
+        ? 'Manufacturing'
+        : 'Consumer Activity',
+      status: item.status,
+      actual: item.actualNum,
+      forecast: forecastVal,
+      whisperNumber: forecastVal,
+      previous: prevVal,
+      unit: unitVal,
+      period: item.period,
+      sourceAgency: item.sourceAgency || 'U.S. Statistical Agency',
+      isLiveSynced: true,
+      higherIsHawkish,
+      threeMonthTrend: 'STABLE',
+      historicalPrints: [
+        { label: 'Prior', actual: prevVal, forecast: prevVal },
+        { label: item.period || 'Current', actual: item.actualNum ?? forecastVal, forecast: forecastVal }
+      ],
+      marketPositioning: {
+        skewDescription: `Live U.S. release from ${item.sourceAgency || 'official calendar'}: ${item.title} (${item.releaseDate} at ${item.releaseTime}).`,
+        crowdedSide: 'BALANCED',
+        convictionPercent: 60,
+        fedCutProbBefore: liveTelemetry.fedWatch.prob25bpCut,
+        fedCutProbAfter: liveTelemetry.fedWatch.prob25bpCut
+      },
+      components:
+        item.companionComponents && item.companionComponents.length > 0
+          ? item.companionComponents
+          : [
+              {
+                id: `${customId}_headline`,
+                name: `${item.title} Headline Print`,
+                actual: item.actualNum ?? forecastVal,
+                forecast: forecastVal,
+                previous: prevVal,
+                unit: unitVal,
+                weight: 'CRITICAL',
+                higherIsHawkish,
+                interpretationNote: `Official ${item.sourceAgency || 'U.S.'} release tracked automatically from live calendar feed.`
+              }
+            ],
+      crossMarket: {
+        us2y: { before: liveTelemetry.us2y.before, after: liveTelemetry.us2y.after },
+        us10y: { before: liveTelemetry.us10y.before, after: liveTelemetry.us10y.after },
+        realYield10y: { before: liveTelemetry.realYield10y.before, after: liveTelemetry.realYield10y.after },
+        dxy: { before: liveTelemetry.dxy.before, after: liveTelemetry.dxy.after },
+        gold: { before: liveTelemetry.gold.before, after: liveTelemetry.gold.after },
+        nasdaq: { before: liveTelemetry.nasdaq.before, after: liveTelemetry.nasdaq.after },
+        us30: { before: liveTelemetry.us30.before, after: liveTelemetry.us30.after }
+      }
+    };
+
+    setEvents((prev) => [synthesized, ...prev]);
+    setSelectedEventId(customId);
+  };
+
+  // Reset calendar to clean official baseline & re-fetch live feed
+  const handleResetToOfficialFeed = () => {
+    localStorage.removeItem('psychetrade_macro_events_v4_live');
+    setEvents(INITIAL_MACRO_EVENTS);
+    setSelectedEventId(INITIAL_MACRO_EVENTS[0].id);
+    setSimulatedActual(null);
+    fetchMacroTelemetry();
+    setWebSyncNotice('Reset & re-synced calendar with official BLS, BEA, Federal Reserve, and ISM release data.');
+  };
+
+  // Live Web Grounding Sync for Official BLS / BEA / Fed Release Numbers & Sub-Components
+  const handleSyncOfficialWebPrint = async () => {
+    try {
+      setIsWebSyncing(true);
+      setWebSyncNotice(null);
+      const res = await fetch(getApiUrl('/api/macro-live-web-sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          indicatorId: selectedEvent.id,
+          eventTitle: selectedEvent.title,
+          unit: selectedEvent.unit
+        })
+      });
+      if (!res.ok) return;
+      const result = await res.json();
+      if (Array.isArray(result.sources)) {
+        setWebSyncSources(result.sources);
+      }
+      if (result.success && result.data) {
+        const d = result.data;
+        setEvents((prev) =>
+          prev.map((ev) => {
+            if (ev.id !== selectedEvent.id) return ev;
+            return {
+              ...ev,
+              date: d.releaseDate || ev.date,
+              releaseTime: d.releaseTime || ev.releaseTime,
+              period: d.period || ev.period,
+              sourceAgency: d.sourceAgency || ev.sourceAgency,
+              status: d.status === 'UPCOMING' ? 'UPCOMING' : d.status === 'RELEASED' ? 'RELEASED' : ev.status,
+              actual: typeof d.actual === 'number' ? d.actual : ev.actual,
+              forecast: typeof d.forecast === 'number' ? d.forecast : ev.forecast,
+              previous: typeof d.previous === 'number' ? d.previous : ev.previous,
+              whisperNumber: typeof d.whisper === 'number' ? d.whisper : ev.whisperNumber,
+              components:
+                Array.isArray(d.components) && d.components.length > 0
+                  ? d.components
+                  : ev.components
+            };
+          })
+        );
+        setSimulatedActual(null);
+        setWebSyncNotice(
+          d.headlineSummary ||
+            `Synced official ${selectedEvent.shortName} release from live BLS/BEA/Fed calendar & web grounding.`
+        );
+      } else if (result.notice) {
+        setWebSyncNotice(result.notice);
+      }
+    } catch {
+      setWebSyncNotice('Using automated calendar & exchange telemetry stream.');
+    } finally {
+      setIsWebSyncing(false);
+    }
+  };
+
+  // Commit Simulated / Live Print directly as Official Print in Personal Calendar
+  const handleCommitOfficialPrint = () => {
+    const printToCommit = simulatedActual !== null ? simulatedActual : analysis.effectiveActual;
+    setEvents((prev) =>
+      prev.map((ev) =>
+        ev.id === selectedEvent.id
+          ? {
+              ...ev,
+              status: 'RELEASED',
+              actual: printToCommit
+            }
+          : ev
+      )
+    );
+    setSimulatedActual(null);
+    setWebSyncNotice(
+      `Locked ${printToCommit}${selectedEvent.unit} as official RELEASED print for ${selectedEvent.shortName}.`
+    );
+  };
+
+  useEffect(() => {
+    fetchMacroTelemetry();
+  }, []);
+
+  useEffect(() => {
+    if (!autoPollEnabled) return;
+    const timer = setInterval(() => {
+      fetchMacroTelemetry();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [autoPollEnabled]);
+
+  const handleGenerateDeskBrief = async () => {
+    try {
+      setIsGeneratingBrief(true);
+      const res = await fetch(getApiUrl('/api/macro-event-analyze'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventTitle: selectedEvent.title,
+          actual: analysis.effectiveActual,
+          forecast: selectedEvent.forecast,
+          previous: selectedEvent.previous,
+          unit: selectedEvent.unit,
+          underlyingSignal: analysis.underlyingSignal,
+          fedBias: analysis.fedBias,
+          totalScore: analysis.totalScore,
+          assetBiases: analysis.assetBiases,
+          componentDriver: analysis.componentSurpriseDriver
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.brief) setDeskBrief(data.brief);
+      }
+    } catch {
+      // Fallback handled
+    } finally {
+      setIsGeneratingBrief(false);
+    }
+  };
+
+  const filteredEvents = useMemo(() => {
+    return events.filter((ev) => {
+      if (calendarFilter === 'RELEASED' && ev.status !== 'RELEASED') return false;
+      if (calendarFilter === 'UPCOMING' && ev.status !== 'UPCOMING') return false;
+      if (calendarFilter === 'CRITICAL' && ev.importance !== 'Critical') return false;
+      if (categoryFilter !== 'ALL' && ev.category !== categoryFilter) return false;
+      if (
+        searchQuery.trim() &&
+        !ev.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
+        !ev.shortName.toLowerCase().includes(searchQuery.toLowerCase()) &&
+        !ev.code.toLowerCase().includes(searchQuery.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [events, calendarFilter, categoryFilter, searchQuery]);
+
+  const activeRegimeInfo = MACRO_REGIMES[analysis.impliedRegime] || MACRO_REGIMES.GOLDILOCKS;
+
+  return (
+    <div className="space-y-4 text-left select-none">
+      {/* ===================================================================== */}
+      {/* 1. TOP LIVE CROSS-MARKET CONFIRMATION & AUTO-FETCH TELEMETRY STRIP     */}
+      {/* ===================================================================== */}
+      <div className="bg-gradient-to-b from-[#0E131F]/80 to-[#0B0F19]/80 backdrop-blur-xl border border-white/[0.06] rounded-2xl p-3 space-y-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <div className="flex items-center gap-2 text-[11px] text-slate-400 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Cross-Market Telemetry
+            </span>
+            <span className="text-white/15">·</span>
+            <span className="truncate text-slate-300">{feedSource}</span>
+            <span className="text-white/15 hidden sm:inline">·</span>
+            <span className="font-mono tabular-nums text-[10.5px] text-slate-500 hidden sm:inline">
+              Synced {lastFetchedAt}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoPollEnabled((p) => !p)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer whitespace-nowrap ${
+                autoPollEnabled
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-white/[0.03] border-white/[0.07] text-slate-400'
+              }`}
+            >
+              {autoPollEnabled ? '15s Auto-Sync: ON' : 'Auto-Sync: Paused'}
+            </button>
+            <button
+              type="button"
+              onClick={fetchMacroTelemetry}
+              disabled={isFetchingFeed}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white text-[11px] font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 text-[#B388FF] ${isFetchingFeed ? 'animate-spin' : ''}`} />
+              <span>{isFetchingFeed ? 'Syncing...' : 'Refresh Feed'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Cross-Market Benchmark Grid (2Y, 10Y, Real Yield, 2s10s, DXY, Gold, Nasdaq, US30) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+          {[
+            {
+              label: 'US 2Y Yield',
+              sub: 'Fed Policy Path',
+              val: `${liveTelemetry.us2y.after.toFixed(2)}%`,
+              delta: `${liveTelemetry.us2y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us2y.changeBps} bps`,
+              up: liveTelemetry.us2y.changeBps >= 0
+            },
+            {
+              label: 'US 10Y Yield',
+              sub: 'Growth/Inflation',
+              val: `${liveTelemetry.us10y.after.toFixed(2)}%`,
+              delta: `${liveTelemetry.us10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us10y.changeBps} bps`,
+              up: liveTelemetry.us10y.changeBps >= 0
+            },
+            {
+              label: '10Y Real (TIPS)',
+              sub: 'Gold Bridge (-0.8)',
+              val: `${liveTelemetry.realYield10y.after.toFixed(2)}%`,
+              delta: `${liveTelemetry.realYield10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.realYield10y.changeBps} bps`,
+              up: liveTelemetry.realYield10y.changeBps >= 0
+            },
+            {
+              label: '2s10s Curve',
+              sub: liveTelemetry.yieldCurve2s10s.state,
+              val: `+${liveTelemetry.yieldCurve2s10s.after} bps`,
+              delta: `${liveTelemetry.yieldCurve2s10s.changeBps >= 0 ? '+' : ''}${liveTelemetry.yieldCurve2s10s.changeBps} bps`,
+              up: liveTelemetry.yieldCurve2s10s.changeBps >= 0
+            },
+            {
+              label: 'DXY Index',
+              sub: 'USD Confirmation',
+              val: liveTelemetry.dxy.after.toFixed(2),
+              delta: `${liveTelemetry.dxy.changePct >= 0 ? '+' : ''}${liveTelemetry.dxy.changePct}%`,
+              up: liveTelemetry.dxy.changePct >= 0
+            },
+            {
+              label: 'Gold (XAUUSD)',
+              sub: 'Real Yield Inverse',
+              val: `$${liveTelemetry.gold.after.toFixed(1)}`,
+              delta: `${liveTelemetry.gold.changePct >= 0 ? '+' : ''}${liveTelemetry.gold.changePct}%`,
+              up: liveTelemetry.gold.changePct >= 0
+            },
+            {
+              label: 'Nasdaq (US100)',
+              sub: 'Duration Equities',
+              val: liveTelemetry.nasdaq.after.toLocaleString(),
+              delta: `${liveTelemetry.nasdaq.changePct >= 0 ? '+' : ''}${liveTelemetry.nasdaq.changePct}%`,
+              up: liveTelemetry.nasdaq.changePct >= 0
+            },
+            {
+              label: 'US30 (Dow)',
+              sub: 'Cyclical Growth',
+              val: liveTelemetry.us30.after.toLocaleString(),
+              delta: `${liveTelemetry.us30.changePct >= 0 ? '+' : ''}${liveTelemetry.us30.changePct}%`,
+              up: liveTelemetry.us30.changePct >= 0
+            }
+          ].map((item, idx) => (
+            <div key={idx} className="p-2.5 rounded-lg bg-black/35 border border-white/5 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-300 truncate">{item.label}</span>
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-1">
+                <span className="text-xs font-mono font-bold text-white tabular-nums">{item.val}</span>
+                <span
+                  className={`text-[10px] font-mono font-semibold tabular-nums ${
+                    item.up ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {item.delta}
+                </span>
+              </div>
+              <span className="text-[10px] text-slate-500 truncate mt-0.5">{item.sub}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Active Macroeconomic Regime & CME FedWatch Strip */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pt-1 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-slate-400">Active Macro Regime:</span>
+            <span className="font-semibold text-white">{activeRegimeInfo.name}</span>
+            <span>·</span>
+            <span className="text-emerald-400">Best For: {activeRegimeInfo.bestFor.slice(0, 2).join(', ')}</span>
+            <span>·</span>
+            <span className="text-red-400">Avoid: {activeRegimeInfo.avoid.slice(0, 2).join(', ')}</span>
+          </div>
+          <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+            <span>Fed Target: <strong className="text-white">{liveTelemetry.fedWatch.currentTargetRange}</strong></span>
+            <span>·</span>
+            <span>25bp Cut Prob: <strong className="text-emerald-400">{liveTelemetry.fedWatch.prob25bpCut}%</strong></span>
+            <span>·</span>
+            <span>Hold Prob: <strong className="text-amber-400">{liveTelemetry.fedWatch.probHold}%</strong></span>
+          </div>
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* 2. WORKSPACE SEGMENTED NAVIGATION BAR                                  */}
+      {/* ===================================================================== */}
+      <div className="flex items-center gap-1.5 p-1 bg-[#0E131F] border border-white/10 rounded-xl overflow-x-auto scrollbar-none">
+        {[
+          { id: 'snapshot', label: '01. Calendar & Snapshot Analysis' },
+          { id: 'protocol', label: '02. 19-Phase Event Protocol' },
+          { id: 'regimes', label: '03. Regimes & Conflict Matrix' },
+          { id: 'checklists', label: '04. 5m Guard & Checklists' },
+          { id: 'suggestions', label: '05. Pro Edge Suggestions' }
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveSubTab(tab.id as any)}
+            className={`px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === tab.id
+                ? 'bg-[#7C4DFF] text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* 3. SUB-VIEWS 2–5 HANDLED BY WORKBENCH                                  */}
+      {/* ===================================================================== */}
+      {activeSubTab !== 'snapshot' ? (
+        <MacroProtocolWorkbench
+          activeSubTab={activeSubTab}
+          selectedEvent={selectedEvent}
+          analysis={analysis}
+          customScores={customScores}
+          setCustomScores={setCustomScores}
+          onLogMacroTrade={onLogMacroTrade}
+          onTriggerTerminalLock={onTriggerTerminalLock}
+        />
+      ) : (
+        /* =================================================================== */
+        /* 4. DEFAULT VIEW: ECONOMIC CALENDAR + AUTOMATIC SNAPSHOT BREAKDOWN   */
+        /* =================================================================== */
+        <div className="space-y-4">
+          {/* SECTION A: INTERACTIVE MAJOR NEWS EVENT CALENDAR */}
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span className="text-emerald-400 font-semibold">Live Official BLS / BEA / Fed / ISM Data</span>
+                  <span>·</span>
+                  <span>Automatic Economic Release Calendar</span>
+                </div>
+                <h3 className="text-sm font-bold text-white mt-0.5">
+                  Major U.S. Macro News Events (Click Any Event to Run 19-Phase Snapshot Breakdown)
+                </h3>
+              </div>
+
+              {/* View Mode Toggle + Filter & Search Bar */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 bg-black/40 p-1 rounded-lg border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarViewMode('CORE_19_PHASE')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                      calendarViewMode === 'CORE_19_PHASE'
+                        ? 'bg-[#7C4DFF] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Core 19-Phase Releases ({events.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarViewMode('FULL_LIVE_FEED')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                      calendarViewMode === 'FULL_LIVE_FEED'
+                        ? 'bg-[#7C4DFF] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Full Live USD Feed ({liveWeeklyFeed.length || '60+'})
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Filter CPI, NFP, PCE, FOMC..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="bg-black/40 border border-white/10 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#7C4DFF]"
+                  />
+                </div>
+                <div className="flex items-center gap-1 bg-black/40 p-1 rounded-lg border border-white/10">
+                  {(['ALL', 'RELEASED', 'UPCOMING', 'CRITICAL'] as const).map((flt) => (
+                    <button
+                      key={flt}
+                      type="button"
+                      onClick={() => setCalendarFilter(flt)}
+                      className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                        calendarFilter === flt ? 'bg-[#7C4DFF] text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {flt === 'ALL' ? 'All' : flt === 'RELEASED' ? 'Released' : flt === 'UPCOMING' ? 'Upcoming' : 'Critical'}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetToOfficialFeed}
+                  title="Reset & re-sync calendar with official BLS/BEA/Fed live data"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-300 transition cursor-pointer whitespace-nowrap"
+                >
+                  ↻ Sync Official Feed
+                </button>
+              </div>
+            </div>
+
+            {/* Live Weekly USD Economic Feed Quick Strip (when in Core 19-Phase view) */}
+            {calendarViewMode === 'CORE_19_PHASE' && liveWeeklyFeed.length > 0 && (
+              <div className="bg-black/30 border border-white/10 rounded-lg p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-emerald-400 font-semibold">
+                    Live U.S. Economic Calendar Stream ({liveWeeklyFeed.length} High/Med Impact Releases Auto-Tracked from BLS, BEA, Fed & ISM)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarViewMode('FULL_LIVE_FEED')}
+                    className="text-[#B388FF] hover:text-white font-mono underline cursor-pointer"
+                  >
+                    View All {liveWeeklyFeed.length} Live Releases in Table →
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 max-h-36 overflow-y-auto pr-1">
+                  {liveWeeklyFeed
+                    .filter((item) => {
+                      const d = new Date(item.dateIso).getTime();
+                      const now = Date.now();
+                      return d >= now - 7 * 86400 * 1000 && d <= now + 10 * 86400 * 1000;
+                    })
+                    .slice(0, 12)
+                    .map((item, idx) => (
+                      <div
+                        key={`${item.id}_${idx}`}
+                        onClick={() => handleSelectLiveFeedItem(item)}
+                        className="p-2 rounded border text-xs flex flex-col justify-between transition cursor-pointer bg-[#141A29] border-white/10 hover:border-[#7C4DFF]"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold text-white truncate">
+                            {item.title} {item.period ? `(${item.period})` : ''}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                              item.status === 'RELEASED'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mt-1 tabular-nums">
+                          <span>{item.releaseDate} · {item.releaseTime}</span>
+                          <span>
+                            Act: <strong className="text-white">{item.rawActual || 'Pending'}</strong> | Est: {item.rawForecast || '—'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {/* High-Density Calendar Table */}
+            {calendarViewMode === 'FULL_LIVE_FEED' && liveWeeklyFeed.length > 0 ? (
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-[#0E131F] z-10">
+                    <tr className="border-b border-white/10 text-slate-400 font-mono text-[11px]">
+                      <th className="py-2 px-2.5">Date & Time (EDT)</th>
+                      <th className="py-2 px-2.5">Official U.S. Release & Source Agency</th>
+                      <th className="py-2 px-2.5">Impact</th>
+                      <th className="py-2 px-2.5">Status</th>
+                      <th className="py-2 px-2.5 text-right">Previous</th>
+                      <th className="py-2 px-2.5 text-right">Forecast</th>
+                      <th className="py-2 px-2.5 text-right">Actual</th>
+                      <th className="py-2 px-2.5 text-right">Surprise</th>
+                      <th className="py-2 px-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {liveWeeklyFeed
+                      .filter((item) => {
+                        if (calendarFilter === 'RELEASED' && item.status !== 'RELEASED') return false;
+                        if (calendarFilter === 'UPCOMING' && item.status !== 'UPCOMING') return false;
+                        if (calendarFilter === 'CRITICAL' && item.impact !== 'CRITICAL') return false;
+                        if (
+                          searchQuery.trim() &&
+                          !item.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
+                          !(item.sourceAgency || '').toLowerCase().includes(searchQuery.toLowerCase())
+                        ) {
+                          return false;
+                        }
+                        return true;
+                      })
+                      .map((item, idx) => {
+                        const delta =
+                          item.actualNum !== null && item.forecastNum !== null
+                            ? Number((item.actualNum - item.forecastNum).toFixed(2))
+                            : null;
+                        const isSelected =
+                          (item.matchedCoreId && selectedEvent.id === item.matchedCoreId) ||
+                          selectedEvent.id === `custom_${item.id}`;
+
+                        return (
+                          <tr
+                            key={`${item.id}_${idx}`}
+                            onClick={() => handleSelectLiveFeedItem(item)}
+                            className={`transition cursor-pointer ${
+                              isSelected ? 'bg-[#7C4DFF]/15' : 'hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            <td className="py-2.5 px-2.5 font-mono text-slate-300 whitespace-nowrap tabular-nums">
+                              <div>{item.releaseDate}</div>
+                              <div className="text-[10px] text-slate-500">{item.releaseTime}</div>
+                            </td>
+                            <td className="py-2.5 px-2.5">
+                              <div className="font-semibold text-white">
+                                {item.title} {item.period ? <span className="text-slate-400">({item.period})</span> : null}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {item.sourceAgency || 'U.S. Official Release'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2.5 whitespace-nowrap">
+                              <span
+                                className={`font-mono text-[11px] font-semibold ${
+                                  item.impact === 'CRITICAL' ? 'text-red-400' : 'text-amber-400'
+                                }`}
+                              >
+                                {item.impact === 'CRITICAL' ? 'Critical' : 'High'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2.5 whitespace-nowrap">
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
+                                  item.status === 'RELEASED'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-300'
+                                }`}
+                              >
+                                {item.status}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                              {item.rawPrevious || '—'}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                              {item.rawForecast || '—'}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap">
+                              {item.rawActual ? (
+                                <span className="text-white">{item.rawActual}</span>
+                              ) : (
+                                <span className="text-amber-400">Pending</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                              {delta !== null ? (
+                                <span
+                                  className={`font-semibold ${
+                                    delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {delta > 0 ? `+${delta}` : delta}{item.unit || ''}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectLiveFeedItem(item);
+                                }}
+                                className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#7C4DFF] text-white'
+                                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                                }`}
+                              >
+                                {isSelected ? 'Analyzing' : 'Analyze'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-slate-400 font-mono text-[11px]">
+                      <th className="py-2 px-2.5">Date & Time</th>
+                      <th className="py-2 px-2.5">Event / Official Source</th>
+                      <th className="py-2 px-2.5">Impact</th>
+                      <th className="py-2 px-2.5">Status</th>
+                      <th className="py-2 px-2.5 text-right">Previous</th>
+                      <th className="py-2 px-2.5 text-right">Forecast</th>
+                      <th className="py-2 px-2.5 text-right">Whisper</th>
+                      <th className="py-2 px-2.5 text-right">Actual</th>
+                      <th className="py-2 px-2.5 text-right">Surprise</th>
+                      <th className="py-2 px-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {filteredEvents.map((ev) => {
+                      const isSelected = ev.id === selectedEvent.id;
+                      const evActual = isSelected && simulatedActual !== null ? simulatedActual : ev.actual;
+                      const delta = evActual !== null ? Number((evActual - ev.forecast).toFixed(2)) : null;
+
+                      return (
+                        <tr
+                          key={ev.id}
+                          onClick={() => setSelectedEventId(ev.id)}
+                          className={`transition cursor-pointer ${
+                            isSelected ? 'bg-[#7C4DFF]/15' : 'hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <td className="py-2.5 px-2.5 font-mono text-slate-300 whitespace-nowrap tabular-nums">
+                            <div>{ev.date}</div>
+                            <div className="text-[10px] text-slate-500">{ev.releaseTime}</div>
+                          </td>
+                          <td className="py-2.5 px-2.5">
+                            <div className="font-semibold text-white">{ev.shortName}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {ev.sourceAgency ? `${ev.sourceAgency} · ` : ''}{ev.category} · 3M Trend: {ev.threeMonthTrend}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2.5 whitespace-nowrap">
+                            <span
+                              className={`font-mono text-[11px] font-semibold ${
+                                ev.importance === 'Critical'
+                                  ? 'text-red-400'
+                                  : ev.importance === 'High'
+                                  ? 'text-amber-400'
+                                  : 'text-sky-400'
+                              }`}
+                            >
+                              {ev.importance}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2.5 whitespace-nowrap">
+                            <span
+                              className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
+                                ev.status === 'RELEASED'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              {ev.status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                            {ev.previous}{ev.unit}
+                            {ev.revisedPrevious !== undefined && (
+                              <span className="block text-[10px] text-amber-400">
+                                Rev: {ev.revisedPrevious}{ev.unit}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                            {ev.forecast}{ev.unit}
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                            {ev.whisperNumber}{ev.unit}
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap">
+                            {evActual !== null ? (
+                              <span className="text-white">{evActual}{ev.unit}</span>
+                            ) : (
+                              <span className="text-amber-400">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {delta !== null ? (
+                              <span
+                                className={`font-semibold ${
+                                  delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-slate-400'
+                                }`}
+                              >
+                                {delta > 0 ? `+${delta}` : delta}{ev.unit}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedEventId(ev.id);
+                              }}
+                              className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#7C4DFF] text-white'
+                                  : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                              }`}
+                            >
+                              {isSelected ? 'Analyzing' : 'Inspect'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION B: AUTOMATIC SNAPSHOT ANALYSIS BREAKDOWN HEADER + LIVE RELEASE SIMULATOR */}
+          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span>Automatic Snapshot Analysis Breakdown</span>
+                  <span>·</span>
+                  <span>{selectedEvent.date} · {selectedEvent.releaseTime}</span>
+                  <span>·</span>
+                  <span className="text-amber-400 font-medium">{selectedEvent.importance} Impact</span>
+                </div>
+                <h3 className="text-base font-bold text-white mt-0.5">{selectedEvent.title}</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Core Rule (Page 43): «Never trade the economic number. Trade the change in expectations caused by the economic number.»
+                </p>
+              </div>
+
+              {/* What-If Live Print Simulator Control + Live Web Grounding Sync */}
+              <div className="flex flex-wrap items-center gap-2 bg-black/40 border border-white/10 p-2.5 rounded-xl shrink-0">
+                <div className="text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono text-slate-400">
+                      LIVE PRINT / WHAT-IF SIMULATOR ({selectedEvent.unit})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSyncOfficialWebPrint}
+                      disabled={isWebSyncing}
+                      className="text-[10px] font-mono text-[#B388FF] hover:text-white underline cursor-pointer disabled:opacity-50"
+                    >
+                      {isWebSyncing ? 'Searching BLS/BEA/Fed...' : '↻ Sync Official Web Print'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={simulatedActual !== null ? simulatedActual : analysis.effectiveActual}
+                      onChange={(e) => setSimulatedActual(parseFloat(e.target.value) || 0)}
+                      className="w-20 bg-[#0E131F] border border-white/15 rounded px-2 py-1 text-xs font-mono font-bold text-white tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCommitOfficialPrint}
+                      className="px-2 py-1 rounded bg-[#7C4DFF] hover:bg-[#6c3ce8] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Lock Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSimulatedActual(
+                          Number((selectedEvent.forecast + (selectedEvent.code === 'NFP' ? 55 : 0.3)).toFixed(2))
+                        )
+                      }
+                      className="px-2 py-1 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      Hot Beat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSimulatedActual(selectedEvent.forecast)}
+                      className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      In-Line
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSimulatedActual(
+                          Number((selectedEvent.forecast - (selectedEvent.code === 'NFP' ? 55 : 0.3)).toFixed(2))
+                        )
+                      }
+                      className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      Cool Miss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {webSyncNotice && (
+              <div className="p-2.5 rounded-lg bg-[#7C4DFF]/10 border border-[#7C4DFF]/30 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
+                <span>{webSyncNotice}</span>
+                {webSyncSources.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-400">Official Sources:</span>
+                    {webSyncSources.map((s, idx) => (
+                      <a
+                        key={idx}
+                        href={s.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#B388FF] hover:underline font-mono"
+                      >
+                        [{s.title ? s.title.slice(0, 22) : `Source ${idx + 1}`}]
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* VISUAL MACRO TRANSMISSION CHAIN (Page 4, 23, 29, 43) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">
+                  1. The Macro Transmission Chain (Data → Expectations → Yields → USD → Assets)
+                </span>
+                <span className="text-xs font-mono text-slate-400">
+                  Surprise Magnitude: <strong className="text-white">{analysis.surpriseMagnitude} ({analysis.surprisePercent}%)</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {[
+                  {
+                    step: '01. DATA SURPRISE',
+                    val: `${analysis.effectiveActual}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit}`,
+                    sub: `${analysis.surpriseDelta >= 0 ? '+' : ''}${analysis.surpriseDelta}${selectedEvent.unit} (${analysis.surpriseMagnitude})`,
+                    accent: analysis.surpriseDirection === 'IN_LINE' ? 'text-slate-300' : 'text-amber-400'
+                  },
+                  {
+                    step: '02. UNDERLYING SIGNAL',
+                    val: analysis.underlyingSignal,
+                    sub: analysis.headlineVsComponentsVerdict.replace(/_/g, ' '),
+                    accent:
+                      analysis.underlyingSignal === 'More Hawkish'
+                        ? 'text-red-400'
+                        : analysis.underlyingSignal === 'More Dovish'
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                  },
+                  {
+                    step: '03. FED REACTION',
+                    val: analysis.fedBias,
+                    sub: `Cut Odds: ${selectedEvent.marketPositioning.fedCutProbBefore}% → ${selectedEvent.marketPositioning.fedCutProbAfter}%`,
+                    accent: 'text-white'
+                  },
+                  {
+                    step: '04. YIELD BRIDGE',
+                    val: `2Y: ${selectedEvent.crossMarket.us2y.after.toFixed(2)}% | TIPS: ${selectedEvent.crossMarket.realYield10y.after.toFixed(2)}%`,
+                    sub: `Treasury Confirms: ${analysis.treasuryConfirmation}`,
+                    accent: 'text-sky-400'
+                  },
+                  {
+                    step: '05. USD (DXY)',
+                    val: `DXY ${analysis.assetBiases.usd}`,
+                    sub: `USD Confirms: ${analysis.usdConfirmation}`,
+                    accent: analysis.assetBiases.usd === 'Bullish' ? 'text-emerald-400' : 'text-red-400'
+                  },
+                  {
+                    step: '06. ASSET BIAS',
+                    val: `Gold: ${analysis.assetBiases.gold} | NDX: ${analysis.assetBiases.nasdaq}`,
+                    sub: `Score: ${analysis.totalScore >= 0 ? `+${analysis.totalScore}` : analysis.totalScore}/20 (${analysis.recommendedAction})`,
+                    accent: analysis.assetBiases.gold === 'Bullish' ? 'text-emerald-400' : 'text-red-400'
+                  }
+                ].map((node, i) => (
+                  <div key={i} className="p-3 rounded-lg bg-black/40 border border-white/10 flex flex-col justify-between">
+                    <span className="text-[10px] font-mono text-slate-400">{node.step}</span>
+                    <span className={`text-xs font-bold mt-1 ${node.accent} tabular-nums`}>{node.val}</span>
+                    <span className="text-[10px] text-slate-400 mt-1 tabular-nums">{node.sub}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* TRAP / COMPONENT DIVERGENCE ALERT BANNER IF DETECTED */}
+            {analysis.headlineVsComponentsVerdict !== 'CONFIRMED' && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <span className="font-bold text-amber-300 block">
+                    HEADLINE VS. SUB-COMPONENT TRAP DETECTED ({analysis.headlineVsComponentsVerdict.replace(/_/g, ' ')})
+                  </span>
+                  <p className="text-slate-200 leading-relaxed">{analysis.componentSurpriseDriver}</p>
+                </div>
+              </div>
+            )}
+
+            {/* SUB-COMPONENT BREAKDOWN & CROSS-MARKET CONFIRMATION MATRIX */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Sub-Components Forensics (Phase 6) */}
+              <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <span className="text-xs font-semibold text-white">
+                    2. Sub-Component & Revision Forensics (Phase 6 · Page 53)
+                  </span>
+                  <span className="text-[11px] text-slate-400">«What actually caused the surprise?»</span>
+                </div>
+
+                <div className="space-y-2">
+                  {selectedEvent.components.map((comp) => {
+                    const cDelta = Number((comp.actual - comp.forecast).toFixed(2));
+                    const isHawk = comp.higherIsHawkish ? cDelta > 0 : cDelta < 0;
+                    return (
+                      <div key={comp.id} className="p-2.5 rounded-lg bg-[#0E131F] border border-white/5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-white">{comp.name}</span>
+                          <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                            <span className="text-slate-400">Prev: {comp.previous}{comp.unit}</span>
+                            <span>·</span>
+                            <span className="text-slate-300">Fcst: {comp.forecast}{comp.unit}</span>
+                            <span>·</span>
+                            <span className="font-bold text-white">Act: {comp.actual}{comp.unit}</span>
+                            <span
+                              className={`font-semibold ${
+                                cDelta === 0 ? 'text-slate-400' : isHawk ? 'text-red-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              ({cDelta > 0 ? `+${cDelta}` : cDelta}{comp.unit})
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-400">{comp.interpretationNote}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Cross-Market Confirmation Matrix (Phase 9–12 · Page 62) */}
+              <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <span className="text-xs font-semibold text-white">
+                    3. Cross-Market Confirmation Matrix (Phase 12 · Page 62)
+                  </span>
+                  <span className="text-xs font-mono text-emerald-400">{analysis.crossMarketConfirmation}</span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-white/10 text-slate-400 font-mono text-[11px]">
+                        <th className="py-1.5 px-2">Market</th>
+                        <th className="py-1.5 px-2 text-right">Before</th>
+                        <th className="py-1.5 px-2 text-right">After</th>
+                        <th className="py-1.5 px-2 text-right">Move</th>
+                        <th className="py-1.5 px-2 text-right">Confirms Story?</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                      {[
+                        {
+                          name: '2Y Treasury Yield',
+                          before: `${selectedEvent.crossMarket.us2y.before.toFixed(2)}%`,
+                          after: `${selectedEvent.crossMarket.us2y.after.toFixed(2)}%`,
+                          move: `${Math.round((selectedEvent.crossMarket.us2y.after - selectedEvent.crossMarket.us2y.before) * 100)} bps`,
+                          dir: selectedEvent.crossMarket.us2y.after >= selectedEvent.crossMarket.us2y.before ? '↑' : '↓',
+                          confirms: analysis.treasuryConfirmation !== 'Conflicting'
+                        },
+                        {
+                          name: '10Y Treasury Yield',
+                          before: `${selectedEvent.crossMarket.us10y.before.toFixed(2)}%`,
+                          after: `${selectedEvent.crossMarket.us10y.after.toFixed(2)}%`,
+                          move: `${Math.round((selectedEvent.crossMarket.us10y.after - selectedEvent.crossMarket.us10y.before) * 100)} bps`,
+                          dir: selectedEvent.crossMarket.us10y.after >= selectedEvent.crossMarket.us10y.before ? '↑' : '↓',
+                          confirms: analysis.treasuryConfirmation !== 'Conflicting'
+                        },
+                        {
+                          name: '10Y Real Yield (TIPS)',
+                          before: `${selectedEvent.crossMarket.realYield10y.before.toFixed(2)}%`,
+                          after: `${selectedEvent.crossMarket.realYield10y.after.toFixed(2)}%`,
+                          move: `${Math.round((selectedEvent.crossMarket.realYield10y.after - selectedEvent.crossMarket.realYield10y.before) * 100)} bps`,
+                          dir: selectedEvent.crossMarket.realYield10y.after >= selectedEvent.crossMarket.realYield10y.before ? '↑' : '↓',
+                          confirms: analysis.treasuryConfirmation !== 'Conflicting'
+                        },
+                        {
+                          name: 'DXY (US Dollar)',
+                          before: selectedEvent.crossMarket.dxy.before.toFixed(2),
+                          after: selectedEvent.crossMarket.dxy.after.toFixed(2),
+                          move: `${(((selectedEvent.crossMarket.dxy.after - selectedEvent.crossMarket.dxy.before) / selectedEvent.crossMarket.dxy.before) * 100).toFixed(2)}%`,
+                          dir: selectedEvent.crossMarket.dxy.after >= selectedEvent.crossMarket.dxy.before ? '↑' : '↓',
+                          confirms: analysis.usdConfirmation !== 'Conflicting'
+                        },
+                        {
+                          name: 'Gold (XAUUSD)',
+                          before: `$${selectedEvent.crossMarket.gold.before.toFixed(1)}`,
+                          after: `$${selectedEvent.crossMarket.gold.after.toFixed(1)}`,
+                          move: `${(((selectedEvent.crossMarket.gold.after - selectedEvent.crossMarket.gold.before) / selectedEvent.crossMarket.gold.before) * 100).toFixed(2)}%`,
+                          dir: selectedEvent.crossMarket.gold.after >= selectedEvent.crossMarket.gold.before ? '↑' : '↓',
+                          confirms: true
+                        },
+                        {
+                          name: 'Nasdaq 100 (US100)',
+                          before: selectedEvent.crossMarket.nasdaq.before.toLocaleString(),
+                          after: selectedEvent.crossMarket.nasdaq.after.toLocaleString(),
+                          move: `${(((selectedEvent.crossMarket.nasdaq.after - selectedEvent.crossMarket.nasdaq.before) / selectedEvent.crossMarket.nasdaq.before) * 100).toFixed(2)}%`,
+                          dir: selectedEvent.crossMarket.nasdaq.after >= selectedEvent.crossMarket.nasdaq.before ? '↑' : '↓',
+                          confirms: true
+                        },
+                        {
+                          name: 'US30 (Dow Jones)',
+                          before: selectedEvent.crossMarket.us30.before.toLocaleString(),
+                          after: selectedEvent.crossMarket.us30.after.toLocaleString(),
+                          move: `${(((selectedEvent.crossMarket.us30.after - selectedEvent.crossMarket.us30.before) / selectedEvent.crossMarket.us30.before) * 100).toFixed(2)}%`,
+                          dir: selectedEvent.crossMarket.us30.after >= selectedEvent.crossMarket.us30.before ? '↑' : '↓',
+                          confirms: true
+                        }
+                      ].map((row, idx) => (
+                        <tr key={idx}>
+                          <td className="py-2 px-2 font-sans font-medium text-white">{row.name}</td>
+                          <td className="py-2 px-2 text-right text-slate-400">{row.before}</td>
+                          <td className="py-2 px-2 text-right text-white font-semibold">{row.after}</td>
+                          <td className="py-2 px-2 text-right text-slate-300">
+                            {row.dir} {row.move}
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <span className={row.confirms ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                              {row.confirms ? 'Yes (Confirmed)' : 'Investigate'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* 3-SCENARIO FORECAST MATRIX (Phase 4 · Pages 49–51) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">
+                  4. Three-Scenario Pre/Post-Release Playbook (Phase 4 · Pages 49–51: «Never create only one forecast. Create three.»)
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {analysis.scenarios.map((scen) => (
+                  <div
+                    key={scen.id}
+                    className={`p-3.5 rounded-xl border space-y-2 ${
+                      scen.isTriggered
+                        ? 'bg-[#171E30] border-[#7C4DFF]'
+                        : 'bg-black/30 border-white/10'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white">{scen.label}</span>
+                      <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
+                        {scen.probability}% Prob
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">{scen.expectedResult}</p>
+                    <div className="space-y-1 pt-1 border-t border-white/5 text-[11px] text-slate-300">
+                      <div><strong className="text-slate-200">Fed Path:</strong> {scen.fedInterpretation}</div>
+                      <div><strong className="text-slate-200">Yields & USD:</strong> {scen.yieldReaction} · {scen.usdReaction}</div>
+                      <div><strong className="text-slate-200">Gold (XAUUSD):</strong> {scen.goldReaction}</div>
+                      <div><strong className="text-slate-200">Nasdaq & US30:</strong> {scen.nasdaqReaction}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 14-QUESTION MACRO EVENT DECISION FRAMEWORK (Page 32) + AI DESK BRIEF */}
+            <div className="bg-black/30 border border-white/10 rounded-xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                <div>
+                  <span className="text-xs font-semibold text-white block">
+                    5. The 14-Question Macro Event Decision Framework (Page 32 & Core Decision Tree Page 70)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Sequential institutional audit from Expectations → Surprise → Components → Fed → Yields → USD → Assets → Invalidation
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleGenerateDeskBrief}
+                    disabled={isGeneratingBrief}
+                    className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white transition cursor-pointer whitespace-nowrap"
+                  >
+                    {isGeneratingBrief ? 'Synthesizing Brief...' : 'Generate Desk Strategist Brief'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab('protocol')}
+                    className="px-3 py-1.5 rounded-lg bg-[#7C4DFF] hover:bg-[#6c3ce8] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                  >
+                    Open Full 19-Phase Workbench →
+                  </button>
+                </div>
+              </div>
+
+              {deskBrief && (
+                <div className="p-3 rounded-lg bg-[#7C4DFF]/10 border border-[#7C4DFF]/30 text-xs text-slate-100 leading-relaxed">
+                  <strong className="text-[#B388FF] block mb-1">Institutional Desk Synthesis:</strong>
+                  {deskBrief}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {analysis.fourteenQuestions.map((item) => (
+                  <div
+                    key={item.step}
+                    className="p-2.5 rounded-lg bg-[#0E131F] border border-white/5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">{item.question}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">{item.answer}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

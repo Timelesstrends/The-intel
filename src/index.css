@@ -1,0 +1,118 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@450;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  
+  --color-brand-green: #7C4DFF;
+  --color-brand-green-bright: #a885ff;
+  --color-brand-green-glow: rgba(124, 77, 255, 0.12);
+  
+  --color-dark-bg: #07090E;
+  --color-card-bg: #0E131F;
+  --color-elevated-surface: #171E30;
+  
+  --color-danger-red: #FA4B4B;
+  --color-warning-amber: #F59E0B;
+  
+  --color-primary-text: #F3F4F6;
+  --color-secondary-text: #9CA3AF;
+  --color-border-color: rgba(255, 255, 255, 0.055);
+  
+  --color-brand-border: rgba(124, 77, 255, 0.15);
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(124, 77, 255, 0.12);
+    border-color: rgba(124, 77, 255, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 20px rgba(124, 77, 255, 0.35);
+    border-color: rgba(124, 77, 255, 0.65);
+  }
+}
+
+@keyframes flash-red {
+  0%, 100% {
+    border-color: rgba(255, 255, 255, 0.05);
+  }
+  50% {
+    border-color: #FA4B4B;
+    box-shadow: 0 0 16px rgba(250, 75, 75, 0.3);
+  }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.success-glow-pulse {
+  animation: pulse-glow 2.5s infinite ease-in-out;
+}
+
+.violation-flash {
+  animation: flash-red 2s infinite ease-in-out;
+}
+
+.animate-shake {
+  animation: shake 0.25s ease-in-out double;
+}
+
+.animate-fade-in {
+  animation: fade-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Custom scrollbars and hidden trackers of the device layout */
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Premium micro-borders, deep glows and responsive card surfaces */
+.bg-card-bg {
+  border: 1px solid rgba(255, 255, 255, 0.055) !important;
+  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.4), inset 0 1px 1px rgba(255, 255, 255, 0.015) !important;
+  backdrop-filter: blur(12px);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.bg-card-bg:hover {
+  border-color: rgba(124, 77, 255, 0.18) !important;
+  box-shadow: 0 6px 24px -2px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.035) !important;
+}
+
+/* Global button focus and tactile responses */
+button:active {
+  transform: scale(0.97);
+}
+
+/* Finely-crafted text, typography kerning scales */
+h1, h2, h3, h4, h5, h6 {
+  letter-spacing: -0.015em;
+}
+
+.tracking-widest {
+  letter-spacing: 0.15em !important;
+}
+
+/* Elegant status badges */
+.status-badge {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+
