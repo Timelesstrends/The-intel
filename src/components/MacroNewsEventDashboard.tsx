@@ -190,10 +190,13 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   );
 
   // Automatic Data Fetcher Function (Cross-Market Quotes + Live Weekly Calendar Progression)
-  const fetchMacroTelemetry = async () => {
+  const fetchMacroTelemetry = async (force = false) => {
     try {
       setIsFetchingFeed(true);
-      const res = await fetch(getApiUrl('/api/macro-terminal-feed'));
+      const url = force
+        ? getApiUrl('/api/macro-terminal-feed?force=true')
+        : getApiUrl('/api/macro-terminal-feed');
+      const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
       if (data && data.success && data.crossMarketQuotes) {
@@ -211,7 +214,11 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           activeRegime: (data.regimeDetection?.activeRegime as MacroRegimeId) || 'REFLATION'
         });
         setFeedSource(data.source || 'Live Exchange + Treasury Feed');
-        setLastFetchedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        const syncedTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setLastFetchedAt(syncedTime);
+        if (force) {
+          setWebSyncNotice(`Refreshed live Treasury yields, exchange quotes & ${data.liveCalendarUpdates?.length || 0} U.S. calendar releases (${syncedTime}).`);
+        }
 
         // Automatically merge live USD economic calendar progression into events
         if (Array.isArray(data.liveCalendarUpdates) && data.liveCalendarUpdates.length > 0) {
@@ -391,8 +398,8 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     setEvents(INITIAL_MACRO_EVENTS);
     setSelectedEventId(INITIAL_MACRO_EVENTS[0].id);
     setSimulatedActual(null);
-    fetchMacroTelemetry();
-    setWebSyncNotice('Reset & re-synced calendar with official BLS, BEA, Federal Reserve, and ISM release data.');
+    fetchMacroTelemetry(true);
+    setWebSyncNotice('Reset & force-synced calendar with official BLS, BEA, Federal Reserve, and ISM release data.');
   };
 
   // Live Web Grounding Sync for Official BLS / BEA / Fed Release Numbers & Sub-Components
@@ -473,13 +480,18 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   };
 
   useEffect(() => {
-    fetchMacroTelemetry();
+    fetchMacroTelemetry(false);
+    const onGlobalRefresh = () => {
+      fetchMacroTelemetry(true);
+    };
+    window.addEventListener('the-intel-refresh-all', onGlobalRefresh);
+    return () => window.removeEventListener('the-intel-refresh-all', onGlobalRefresh);
   }, []);
 
   useEffect(() => {
     if (!autoPollEnabled) return;
     const timer = setInterval(() => {
-      fetchMacroTelemetry();
+      fetchMacroTelemetry(false);
     }, 15000);
     return () => clearInterval(timer);
   }, [autoPollEnabled]);
@@ -568,7 +580,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
             </button>
             <button
               type="button"
-              onClick={fetchMacroTelemetry}
+              onClick={() => fetchMacroTelemetry(true)}
               disabled={isFetchingFeed}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white text-[11px] font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
             >

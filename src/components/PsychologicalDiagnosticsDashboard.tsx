@@ -18,6 +18,7 @@ import { Trade, CheckIn, UserProfile } from '../types';
 import { getScreenshot70Trades } from './screenshotTrades';
 import EmotionalEvolutionChart from './EmotionalEvolutionChart';
 import PnLPerformanceTrendsChart from './PnLPerformanceTrendsChart';
+import { getApiUrl } from '../lib/api';
 
 // Fetch details for Fear and Greed Index
 interface MarketSentimentData {
@@ -70,7 +71,6 @@ export default function PsychologicalDiagnosticsDashboard({
   // We strictly rely on the actual logged trades list. There are no fallback stats unless they have absolutely 0 trades.
   const hasNoTrades = trades.length === 0;
 
-
   // Market Sentiment state
   const [sentiment, setSentiment] = useState<MarketSentimentData>({
     value: 50,
@@ -79,25 +79,25 @@ export default function PsychologicalDiagnosticsDashboard({
     timeUntilUpdate: '86400',
   });
   const [loadingSentiment, setLoadingSentiment] = useState(false);
+  const [lastSentimentSync, setLastSentimentSync] = useState<string>('');
 
-  // Fetch from Alternative.me's Fear & Greed API
-  const fetchMarketSentiment = async () => {
+  // Fetch from server proxy for Alternative.me's Fear & Greed API
+  const fetchMarketSentiment = async (force = false) => {
     setLoadingSentiment(true);
     try {
-      const response = await fetch('https://api.alternative.me/fng/');
+      const response = await fetch(getApiUrl(`/api/market-sentiment${force ? '?force=true' : ''}`));
       const json = await response.json();
-      if (json && json.data && json.data[0]) {
-        const item = json.data[0];
+      if (json && json.value !== undefined) {
         setSentiment({
-          value: parseInt(item.value, 10) || 50,
-          classification: item.value_classification || 'Neutral',
-          timestamp: item.timestamp,
-          timeUntilUpdate: item.time_until_update,
+          value: Number(json.value) || 50,
+          classification: json.classification || 'Neutral',
+          timestamp: json.timestamp || String(Math.floor(Date.now() / 1000)),
+          timeUntilUpdate: json.timeUntilUpdate || '3600',
         });
+        setLastSentimentSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       }
     } catch (err) {
       console.error('Error fetching market sentiment index:', err);
-      // Fallback
       setSentiment({
         value: 42,
         classification: 'Fear',
@@ -111,7 +111,10 @@ export default function PsychologicalDiagnosticsDashboard({
   };
 
   useEffect(() => {
-    fetchMarketSentiment();
+    fetchMarketSentiment(false);
+    const handleGlobalRefresh = () => fetchMarketSentiment(true);
+    window.addEventListener('the-intel-refresh-all', handleGlobalRefresh);
+    return () => window.removeEventListener('the-intel-refresh-all', handleGlobalRefresh);
   }, []);
 
   // Calculate stats dynamically from actual user trades
@@ -496,20 +499,28 @@ export default function PsychologicalDiagnosticsDashboard({
         {/* Radial backing */}
         <div className="absolute top-0 right-0 w-28 h-28 bg-[#00E676]/5 rounded-full blur-2xl pointer-events-none" />
         
-        <div className="flex justify-between items-center pb-2 border-b border-white/5">
+        <div className="flex justify-between items-center pb-2.5 border-b border-white/5">
           <div className="flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-emerald-400" />
-            <span className="text-[10.5px] font-mono uppercase text-slate-200 font-bold tracking-wider">
-              Market Sentiment (Fear & Greed Index)
-            </span>
+            <div>
+              <span className="text-[10.5px] font-mono uppercase text-slate-200 font-bold tracking-wider block">
+                Market Sentiment (Fear & Greed Index)
+              </span>
+              {lastSentimentSync && (
+                <span className="text-[9px] font-mono text-slate-400 block">
+                  Live Index • Updated {lastSentimentSync}
+                </span>
+              )}
+            </div>
           </div>
           <button 
-            onClick={fetchMarketSentiment} 
+            onClick={() => fetchMarketSentiment(true)} 
             disabled={loadingSentiment}
-            className="p-1 text-slate-500 hover:text-white hover:bg-white/5 rounded transition disabled:opacity-50"
-            title="Refresh sentiment index data"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-400 text-[9.5px] font-mono font-bold transition cursor-pointer active:scale-95 disabled:opacity-50"
+            title="Refresh live sentiment index data"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingSentiment ? 'animate-spin text-[#00E676]' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${loadingSentiment ? 'animate-spin' : ''}`} />
+            <span>{loadingSentiment ? 'Syncing...' : 'Refresh Live'}</span>
           </button>
         </div>
 

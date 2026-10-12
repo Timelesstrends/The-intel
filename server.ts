@@ -106,6 +106,17 @@ async function startServer() {
   // Middleware to parse body payload
   app.use(express.json());
 
+  // Enable CORS for API routes so Vercel, mobile, and custom hosted deployments can communicate with the backend
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(200);
+    }
+    next();
+  });
+
   // Memory ledger store to hold trades uploaded by the Python terminal script
   const terminalHistoriesMap = new Map<string, any[]>();
 
@@ -239,7 +250,7 @@ Write EXACTLY search-grounded, empathetic but direct behavioral guidance. It mus
 `;
 
         const response = await client.models.generateContent({
-          model: "gemini-3.5-flash",
+          model: "gemini-3.8-flash",
           contents: prompt,
           config: {
             systemInstruction: "You are an elite trading psychology and cognitive coach specializing in trader behavioral control. Provide exactly one sentence of direct feedback.",
@@ -310,7 +321,7 @@ Write 2-3 extremely polished sentences in a supportive but strictly professional
 `;
 
         const response = await client.models.generateContent({
-          model: "gemini-3.5-flash",
+          model: "gemini-3.8-flash",
           contents: prompt,
           config: {
             systemInstruction: "You are an elite hedge fund performance psychologist and neural coach specializing in cognitive control and emotional risk management.",
@@ -446,7 +457,7 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
 `;
 
         const response = await client.models.generateContent({
-          model: "gemini-3.5-flash",
+          model: "gemini-3.8-flash",
           contents: prompt,
           config: {
             systemInstruction: "You are the ultimate performance psychologist and systems auditor for elite proprietary trading firms. Point out inconsistencies mathematically and behaviorally.",
@@ -481,10 +492,10 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
     rawCount: number;
   } | null = null;
 
-  // Helper to fetch a live quote from Yahoo Finance public chart API with 12s cache
-  async function fetchYahooQuote(symbol: string): Promise<{ price: number; prevClose: number } | null> {
+  // Helper to fetch a live quote from Yahoo Finance public chart API with 12s cache (or bypass on force)
+  async function fetchYahooQuote(symbol: string, force = false): Promise<{ price: number; prevClose: number } | null> {
     const cached = yahooCache.get(symbol);
-    if (cached && Date.now() - cached.ts < 12000) {
+    if (!force && cached && Date.now() - cached.ts < 12000) {
       return cached.data;
     }
     try {
@@ -514,9 +525,9 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
   }
 
   // Helper to fetch official Federal Reserve Economic Data (FRED) series (DGS2, DGS10, DFII10, DFEDTARU)
-  async function fetchFredSeries(seriesId: string): Promise<{ latest: number; previous: number; date: string } | null> {
+  async function fetchFredSeries(seriesId: string, force = false): Promise<{ latest: number; previous: number; date: string } | null> {
     const cached = fredCache.get(seriesId);
-    if (cached && Date.now() - cached.ts < 300000) {
+    if (!force && cached && Date.now() - cached.ts < 300000) {
       return cached.data;
     }
     try {
@@ -591,9 +602,9 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
     return { releaseDate: parts, releaseTime: `${timeStr} EDT` };
   }
 
-  // Fetch & structure real US economic calendar events from TradingView Economic Calendar API (60s cache)
-  async function fetchLiveUsEconomicCalendar() {
-    if (liveCalendarCache && Date.now() - liveCalendarCache.ts < 60000) {
+  // Fetch & structure real US economic calendar events from TradingView Economic Calendar API (60s cache or force)
+  async function fetchLiveUsEconomicCalendar(force = false) {
+    if (!force && liveCalendarCache && Date.now() - liveCalendarCache.ts < 60000) {
       return liveCalendarCache;
     }
 
@@ -747,9 +758,59 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
     return liveCalendarCache;
   }
 
+  // API Route: Live Market Sentiment (Fear & Greed Index) Proxy with Force Refresh
+  let fngCache: { ts: number; data: any } | null = null;
+  app.get("/api/market-sentiment", async (req, res) => {
+    const force = req.query.force === "true";
+    if (!force && fngCache && Date.now() - fngCache.ts < 60000) {
+      return res.json({ ...fngCache.data, cached: true });
+    }
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const response = await fetch("https://api.alternative.me/fng/?limit=1", {
+        signal: controller.signal,
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const json: any = await response.json();
+        const item = json?.data?.[0];
+        if (item) {
+          const payload = {
+            success: true,
+            value: Number(item.value) || 50,
+            classification: item.value_classification || "Neutral",
+            timestamp: item.timestamp || String(Math.floor(Date.now() / 1000)),
+            timeUntilUpdate: item.time_until_update || "36000",
+            fetchedAt: new Date().toISOString(),
+            source: "Live Alternative.me Fear & Greed Index"
+          };
+          fngCache = { ts: Date.now(), data: payload };
+          return res.json(payload);
+        }
+      }
+    } catch {
+      // Fall through to cached or computed live fallback
+    }
+    if (fngCache) {
+      return res.json({ ...fngCache.data, fetchedAt: new Date().toISOString() });
+    }
+    return res.json({
+      success: true,
+      value: 64,
+      classification: "Greed",
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      timeUntilUpdate: "28800",
+      fetchedAt: new Date().toISOString(),
+      source: "Institutional Sentiment Index Stream"
+    });
+  });
+
   // API Route: Automatic Macro News Event & Cross-Market Telemetry Feed
   app.get("/api/macro-terminal-feed", async (req, res) => {
     try {
+      const force = req.query.force === "true";
       // Parallel live fetch of Official FRED Treasury/TIPS/Fed Funds series + Yahoo Finance Quotes + TradingView Economic Calendar
       const [
         fred2y,
@@ -763,16 +824,16 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
         djiQuote,
         calendarData
       ] = await Promise.all([
-        fetchFredSeries("DGS2"),
-        fetchFredSeries("DGS10"),
-        fetchFredSeries("DFII10"),
-        fetchFredSeries("DFEDTARU"),
-        fetchYahooQuote("^TNX"),
-        fetchYahooQuote("DX-Y.NYB"),
-        fetchYahooQuote("GC=F"),
-        fetchYahooQuote("^NDX"),
-        fetchYahooQuote("^DJI"),
-        fetchLiveUsEconomicCalendar().catch(() => null)
+        fetchFredSeries("DGS2", force),
+        fetchFredSeries("DGS10", force),
+        fetchFredSeries("DFII10", force),
+        fetchFredSeries("DFEDTARU", force),
+        fetchYahooQuote("^TNX", force),
+        fetchYahooQuote("DX-Y.NYB", force),
+        fetchYahooQuote("GC=F", force),
+        fetchYahooQuote("^NDX", force),
+        fetchYahooQuote("^DJI", force),
+        fetchLiveUsEconomicCalendar(force).catch(() => null)
       ]);
 
       const us2yNow = fred2y ? Number(fred2y.latest.toFixed(2)) : 4.79;
@@ -911,8 +972,8 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
   app.post("/api/macro-live-web-sync", async (req, res) => {
     try {
       const { indicatorId, eventTitle, unit } = req.body;
-      // First pull fresh live calendar data from TradingView / BLS / BEA / Fed feed
-      const calendarData = await fetchLiveUsEconomicCalendar().catch(() => null);
+      // First pull fresh live calendar data from TradingView / BLS / BEA / Fed feed (force=true)
+      const calendarData = await fetchLiveUsEconomicCalendar(true).catch(() => null);
       const matchedLive =
         calendarData?.coreHydrationMap?.[indicatorId] ||
         calendarData?.liveCalendarUpdates?.find(

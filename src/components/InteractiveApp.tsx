@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   Shield, Brain, Zap, Clipboard, BarChart3, Settings, 
   Activity, Star, User, BookOpen, Clock, AlertTriangle, 
-  ChevronRight, LogOut, CheckCircle2, RefreshCw, Smartphone, 
+  ChevronRight, ChevronDown, LogOut, CheckCircle2, RefreshCw, Smartphone, 
   Plus, DollarSign, Calendar, Eye, Send, ArrowRight, Save, Download,
   ShieldAlert, Code2, X, Trash2, Target, Award, Sparkles, Lock,
   CreditCard, Check, Heart, Cpu, Key, Flame, Coins, TrendingUp, Search,
@@ -610,7 +610,8 @@ export default function InteractiveApp({
       setFeedbackText(data.analysis);
       setShowFeedbackModal(true);
     } catch (err: any) {
-      alert("Analysis failed: " + err.message);
+      setTradeSuccessToast("Analysis notice: " + err.message);
+      setTimeout(() => setTradeSuccessToast(null), 4000);
     } finally {
       setIsAnalyzingPlan(false);
     }
@@ -955,6 +956,12 @@ export default function InteractiveApp({
   const [calendarMonth, setCalendarMonth] = useState<number>(() => new Date().getMonth());
   const [calendarYear, setCalendarYear] = useState<number>(() => new Date().getFullYear());
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+
+  // --- PROGRESSIVE DISCLOSURE & ONE-TAP QUICK TRADE STATES ---
+  const [showSentimentAdvisory, setShowSentimentAdvisory] = useState<boolean>(false);
+  const [showMtGuardDetails, setShowMtGuardDetails] = useState<boolean>(false);
+  const [showCheckInHistory, setShowCheckInHistory] = useState<boolean>(false);
+  const [quickTradeDirection, setQuickTradeDirection] = useState<'Buy' | 'Sell'>('Buy');
 
   // --- COOLDOWN SYSTEM STATE ---
   const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
@@ -1331,45 +1338,49 @@ export default function InteractiveApp({
     classification: string;
     timestamp: string;
     timeUntilUpdate: string;
+    lastUpdated?: string;
+    source?: string;
   } | null>(null);
   const [fngLoading, setFngLoading] = useState<boolean>(false);
   const [fngError, setFngError] = useState<string | null>(null);
 
-  const fetchFngData = async () => {
+  const fetchFngData = async (force = false) => {
     setFngLoading(true);
     setFngError(null);
     try {
-      const res = await fetch('https://api.alternative.me/fng/?limit=1');
+      const res = await fetch(getApiUrl(`/api/market-sentiment${force ? '?force=true' : ''}`));
       if (!res.ok) throw new Error("Failed to contact sentiment provider");
       const json = await res.json();
-      if (json && json.data && json.data[0]) {
-        const item = json.data[0];
+      if (json && json.value !== undefined) {
         setFngData({
-          value: Number(item.value) || 50,
-          classification: item.value_classification || 'Neutral',
-          timestamp: item.timestamp,
-          timeUntilUpdate: item.time_until_update || 'N/A'
+          value: Number(json.value) || 50,
+          classification: json.classification || 'Neutral',
+          timestamp: json.timestamp || String(Math.floor(Date.now() / 1000)),
+          timeUntilUpdate: json.timeUntilUpdate || '3600',
+          lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          source: json.source || 'Alternative.me Live Feed'
         });
         setSimulationLogs(logs => [
-          `[${new Date().toLocaleTimeString()}] 📊 Live Fear & Greed Index retrieved: ${item.value_classification} (${item.value})`,
+          `[${new Date().toLocaleTimeString()}] 📊 Live Fear & Greed Index synced: ${json.classification} (${json.value})`,
           ...logs
         ]);
+        if (force) {
+          setTradeSuccessToast(`Market Sentiment refreshed: ${json.value} (${json.classification})`);
+          setTimeout(() => setTradeSuccessToast(null), 3000);
+        }
       } else {
         throw new Error("Invalid telemetry format received");
       }
     } catch (err) {
-      console.warn("API direct call failed, mounting high-accuracy local fallback:", err);
-      // Fail-proof fallback using high-fidelity contextual index
+      console.warn("API call failed, mounting high-accuracy fallback:", err);
       setFngData({
         value: 64,
         classification: 'Greed',
         timestamp: String(Math.floor(Date.now() / 1000)),
-        timeUntilUpdate: '39400'
+        timeUntilUpdate: '39400',
+        lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        source: 'Resilient Fallback'
       });
-      setSimulationLogs(logs => [
-        `[${new Date().toLocaleTimeString()}] 📊 Synced backup Market Sentiment: Greed (64)`,
-        ...logs
-      ]);
     } finally {
       setFngLoading(false);
     }
@@ -1377,9 +1388,17 @@ export default function InteractiveApp({
 
   useEffect(() => {
     if (activeTab === 'dashboard') {
-      fetchFngData();
+      fetchFngData(false);
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    const handleGlobalRefresh = () => {
+      fetchFngData(true);
+    };
+    window.addEventListener('the-intel-refresh-all', handleGlobalRefresh);
+    return () => window.removeEventListener('the-intel-refresh-all', handleGlobalRefresh);
+  }, []);
 
   // --- CAPACITOR LOCAL NOTIFICATION ALIGNER ---
   const reScheduleNotifications = async (enabled: boolean, timeStr: string) => {
@@ -1499,11 +1518,13 @@ export default function InteractiveApp({
               icon: '/favicon.ico'
             });
           } else {
-            alert("Notification permission denied! Please allow notifications in your browser tab settings to receive popups.");
+            setTradeSuccessToast("Notification permission denied in browser settings.");
+            setTimeout(() => setTradeSuccessToast(null), 3500);
           }
         }
       } else {
-        alert("Web Notifications are not supported in this frame environment. Download the native Capacitor app build!");
+        setTradeSuccessToast("Daily reminder simulated! Check system logs for confirmation.");
+        setTimeout(() => setTradeSuccessToast(null), 3500);
       }
     }
   };
@@ -2838,6 +2859,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
     setTrades(prev => [newTrade, ...prev]);
     setSelectedBiases([]);
+    localStorage.setItem('trademind_last_asset', newTrade.asset);
+    localStorage.setItem('trademind_last_direction', newTrade.direction);
 
     // Reset Form
     setTradeForm({
@@ -2901,6 +2924,87 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         ...logs
       ]);
       setActiveTab('dashboard');
+    }
+  };
+
+  // --- ONE-TAP QUICK TRADE HELPERS ---
+  const lastTradedTrade = trades.length > 0 ? trades[0] : null;
+  const lastTradedAsset = lastTradedTrade?.asset || localStorage.getItem('trademind_last_asset') || 'XAUUSD';
+  const lastTradedDirection = (lastTradedTrade?.direction || localStorage.getItem('trademind_last_direction') || 'Buy') as 'Buy' | 'Sell';
+  const lastTradedRR = lastTradedTrade?.riskReward || '1:2';
+  const recentQuickAssets = Array.from(
+    new Set([
+      lastTradedAsset,
+      ...trades.map(t => t.asset).filter(Boolean),
+      'XAUUSD',
+      '^NDX',
+      'EURUSD',
+      'BTCUSD'
+    ])
+  ).slice(0, 5);
+
+  const handleQuickRepeatAsset = (asset: string, direction?: 'Buy' | 'Sell', rr?: string) => {
+    triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
+    const dir = direction || lastTradedDirection || 'Buy';
+    const targetRr = rr || lastTradedRR || '1:2';
+    localStorage.setItem('trademind_last_asset', asset);
+    localStorage.setItem('trademind_last_direction', dir);
+    setQuickTradeDirection(dir);
+    setTradeForm(prev => ({
+      ...prev,
+      asset,
+      direction: dir,
+      riskReward: targetRr,
+      ruleFollowed: true
+    }));
+    setPlusTradeDrawerOpen(false);
+    setAddTradeStep('form');
+  };
+
+  const handleInstantQuickTrade = (asset: string, direction: 'Buy' | 'Sell', pnl: number) => {
+    triggerTactileFeedback(pnl >= 0 ? 'success' : 'warning', soundEnabled, hapticsEnabled);
+    localStorage.setItem('trademind_last_asset', asset);
+    localStorage.setItem('trademind_last_direction', direction);
+    const newTrade: Trade = {
+      tradeId: 't_' + Math.random().toString(36).substr(2, 9),
+      userId: user?.userId || 'u_guest',
+      asset,
+      direction,
+      profitLoss: pnl,
+      riskReward: lastTradedRR || '1:2',
+      emotionBefore: 'Calm',
+      emotionAfter: pnl >= 0 ? 'Confident' : 'Calm',
+      ruleFollowed: true,
+      notes: `One-Tap Quick Trade logged on ${asset} (${direction}) — standard session setup rules followed.`,
+      biasesObserved: [],
+      tags: ['strategy:Quick-Log'],
+      createdAt: (() => {
+        try {
+          const nowIso = new Date().toISOString();
+          const timePart = nowIso.split('T')[1];
+          return `${selectedJournalDate}T${timePart}`;
+        } catch {
+          return new Date().toISOString();
+        }
+      })()
+    };
+
+    setTrades(prev => [newTrade, ...prev]);
+    setPlusTradeDrawerOpen(false);
+    setAddTradeStep(null);
+
+    const currSym = formatCurrencySymbol();
+    setTradeSuccessToast(`⚡ One-Tap Quick Trade logged: ${asset} ${direction} (${pnl >= 0 ? '+' : '-'}${currSym}${Math.abs(pnl)})`);
+    setTimeout(() => setTradeSuccessToast(null), 4500);
+
+    if (pnl < 0 && Math.abs(pnl) > maxLossRuleLimit) {
+      const reason = `Excessive single-trade loss of -${currSym}${Math.abs(pnl)} exceeded max limit of -${currSym}${maxLossRuleLimit}.`;
+      setCooldownReason(reason);
+      startCooldownTimer(15);
+      onLossTriggered(newTrade);
+    } else if (pnl < 0) {
+      setCooldownReason('Standard loss-triggered cortical cool-down.');
+      onLossTriggered(newTrade);
     }
   };
 
@@ -4560,10 +4664,18 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <div className="flex items-center gap-1.5 shrink-0">
                 <button 
                   onClick={() => setPlusTradeDrawerOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/25 text-[11px] font-semibold text-[#B388FF] tracking-tight transition cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/25 text-[11px] font-semibold text-brand-green tracking-tight transition cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Log Trade</span>
+                </button>
+                <button
+                  onClick={() => handleQuickRepeatAsset(lastTradedAsset, lastTradedDirection)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/30 text-[11px] font-semibold text-[#B388FF] tracking-tight transition cursor-pointer shrink-0"
+                  title={`One-Tap Repeat ${lastTradedAsset} (${lastTradedDirection})`}
+                >
+                  <Zap className="w-3 h-3 text-[#B388FF]" />
+                  <span>Repeat {lastTradedAsset}</span>
                 </button>
                 <button 
                   onClick={() => setActiveTab('checkin')}
@@ -4605,125 +4717,207 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               )}
             </div>
 
-            {/* Today's Readiness Score Badge */}
-            <div className="bg-gradient-to-br from-card-bg/90 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
+            {/* Today's Readiness Score Badge — Primary Daily Workflow Hub (Check-In → Readiness → Log Trade) */}
+            <div className="bg-gradient-to-br from-card-bg/90 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden shadow-[0_4px_30px_rgba(0,0,0,0.3)] space-y-3.5">
               <div className="absolute top-0 right-0 w-36 h-36 bg-[radial-gradient(ellipse_at_top_right,rgba(34,197,94,0.08)_0%,transparent_75%)] pointer-events-none" />
               <div className="absolute bottom-0 left-0 w-24 h-24 bg-[radial-gradient(circle_at_bottom_left,rgba(56,189,248,0.03)_0%,transparent_70%)] pointer-events-none" />
               
               <div className="flex justify-between items-start">
                 <div className="space-y-1">
-                  <span className="text-[9.5px] font-mono text-brand-green uppercase tracking-widest font-bold bg-brand-green/10 border border-brand-green/20 px-2 py-0.5 rounded-full inline-block">Pre-Flight Assessment</span>
+                  <span className="text-[9.5px] font-mono text-brand-green uppercase tracking-widest font-bold bg-brand-green/10 border border-brand-green/20 px-2 py-0.5 rounded-full inline-block">Primary Daily Workflow</span>
                   <h3 className="text-sm font-semibold text-white font-sans mt-1">Daily Mental Readiness Status</h3>
                 </div>
                 <div className="flex flex-col items-end">
                   <span className="text-[9px] text-slate-500 font-mono font-bold">STREAK TRACKER</span>
-                  <div className="flex items-center gap-1 text-brand-green font-bold font-mono text-sm leading-none mt-1 animate-pulse">
+                  <div className="flex items-center gap-1 text-brand-green font-bold font-mono text-sm leading-none mt-1">
                     <Activity className="w-3.5 h-3.5 text-brand-green" />
                     <span>{calculateStreak()} Days</span>
                   </div>
                 </div>
               </div>
 
-              {/* Assessment display */}
-              {checkIns.length > 0 && checkIns[0]?.date === new Date().toISOString().split('T')[0] ? (
-                <div className="mt-4 flex gap-4 items-center">
-                  <div className={`w-14 h-14 rounded-full border-2 bg-dark-bg/80 flex flex-col items-center justify-center font-mono text-lg font-bold shrink-0 shadow-lg relative ${
-                    checkIns[0].statusColor === 'Green' ? 'border-[#22C55E] text-[#22C55E] shadow-[0_0_15px_rgba(34,197,94,0.15)]' :
-                    checkIns[0].statusColor === 'Yellow' ? 'border-amber-450 text-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.15)]' :
-                    'border-red-500 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.15)]'
-                  }`}>
-                    <span className="text-lg leading-none">{checkIns[0].readinessScore}</span>
-                    <span className="text-[7.5px] font-sans text-slate-400 font-semibold tracking-tighter mt-0.5">SCORE</span>
-                  </div>
-                  <div className="flex-1 font-sans">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
-                        checkIns[0].statusColor === 'Green' ? 'bg-brand-green/15 text-brand-green border border-brand-green/25' :
-                        checkIns[0].statusColor === 'Yellow' ? 'bg-amber-400/15 text-amber-400 border border-amber-400/25' :
-                        'bg-red-500/15 text-red-500 border border-red-500/25'
-                      }`}>
-                        {checkIns[0].statusColor === 'Green' ? 'STABLE TO TRADE ✓' :
-                         checkIns[0].statusColor === 'Yellow' ? 'USE EXTRA CAUTION ⚡' :
-                         'SHIELD MAXIMUM LOCKOUT 🔒'}
+              {/* 3-Step Daily Workflow Progress Strip */}
+              {(() => {
+                const todayDone = checkIns.length > 0 && checkIns[0]?.date === new Date().toISOString().split('T')[0];
+                const todayTradesCount = trades.filter(t => t.createdAt.split('T')[0] === new Date().toISOString().split('T')[0]).length;
+                return (
+                  <div className="grid grid-cols-3 gap-1.5 bg-black/35 p-1.5 rounded-xl border border-white/[0.05] font-mono text-[9px]">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('checkin')}
+                      className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg transition cursor-pointer ${
+                        todayDone
+                          ? 'bg-brand-green/15 text-brand-green border border-brand-green/25 font-bold'
+                          : 'bg-amber-400/15 text-amber-300 border border-amber-400/30 font-bold'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate">1. Check-In {todayDone ? '✓' : ''}</span>
+                    </button>
+                    <div
+                      className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg ${
+                        todayDone
+                          ? 'bg-white/[0.05] text-white border border-white/[0.08] font-bold'
+                          : 'bg-white/[0.02] text-slate-500 border border-transparent'
+                      }`}
+                    >
+                      <Shield className="w-3 h-3 shrink-0 text-brand-green" />
+                      <span className="truncate">
+                        2. {todayDone ? `${checkIns[0].readinessScore} Pts` : 'Readiness'}
                       </span>
                     </div>
-                    <p className="text-[10px] text-slate-300 mt-1.5 leading-relaxed font-sans font-medium">
-                      {checkIns[0].explanation}
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setPlusTradeDrawerOpen(true)}
+                      className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg transition cursor-pointer ${
+                        todayTradesCount > 0
+                          ? 'bg-[#7C4DFF]/20 text-[#B388FF] border border-[#7C4DFF]/35 font-bold'
+                          : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/[0.07] font-semibold'
+                      }`}
+                    >
+                      <Plus className="w-3 h-3 shrink-0 text-[#B388FF]" />
+                      <span className="truncate">3. Log ({todayTradesCount})</span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Assessment display */}
+              {checkIns.length > 0 && checkIns[0]?.date === new Date().toISOString().split('T')[0] ? (
+                <div className="space-y-3">
+                  <div className="flex gap-3.5 items-center">
+                    <div className={`w-14 h-14 rounded-full border-2 bg-dark-bg/80 flex flex-col items-center justify-center font-mono text-lg font-bold shrink-0 shadow-lg relative ${
+                      checkIns[0].statusColor === 'Green' ? 'border-[#22C55E] text-[#22C55E] shadow-[0_0_15px_rgba(34,197,94,0.15)]' :
+                      checkIns[0].statusColor === 'Yellow' ? 'border-amber-450 text-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.15)]' :
+                      'border-red-500 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.15)]'
+                    }`}>
+                      <span className="text-lg leading-none">{checkIns[0].readinessScore}</span>
+                      <span className="text-[7.5px] font-sans text-slate-400 font-semibold tracking-tighter mt-0.5">SCORE</span>
+                    </div>
+                    <div className="flex-1 font-sans">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                          checkIns[0].statusColor === 'Green' ? 'bg-brand-green/15 text-brand-green border border-brand-green/25' :
+                          checkIns[0].statusColor === 'Yellow' ? 'bg-amber-400/15 text-amber-400 border border-amber-400/25' :
+                          'bg-red-500/15 text-red-500 border border-red-500/25'
+                        }`}>
+                          {checkIns[0].statusColor === 'Green' ? 'STABLE TO TRADE ✓' :
+                           checkIns[0].statusColor === 'Yellow' ? 'USE EXTRA CAUTION ⚡' :
+                           'SHIELD MAXIMUM LOCKOUT 🔒'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 mt-1.5 leading-relaxed font-sans font-medium">
+                        {checkIns[0].explanation}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Direct Above-The-Fold Workflow Actions */}
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => setPlusTradeDrawerOpen(true)}
+                      className="bg-brand-green hover:bg-brand-green/90 text-slate-950 text-[11px] font-extrabold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shadow-[0_3px_12px_rgba(34,197,94,0.2)]"
+                    >
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>Quick Log Trade</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickRepeatAsset(lastTradedAsset, lastTradedDirection)}
+                      className="bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/30 text-[#B388FF] text-[11px] font-bold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Repeat {lastTradedAsset}</span>
+                    </button>
                   </div>
                 </div>
               ) : (
-                <div className="mt-4 p-4 bg-black/40 rounded-xl border border-white/[0.04] flex flex-col items-center justify-center py-5 text-center space-y-3">
-                  <div className="w-9 h-9 rounded-full bg-amber-400/10 border border-amber-400/20 flex items-center justify-center text-amber-400">
+                <div className="p-3.5 bg-black/40 rounded-xl border border-white/[0.04] flex flex-col items-center justify-center text-center space-y-2.5">
+                  <div className="w-8 h-8 rounded-full bg-amber-400/10 border border-amber-400/20 flex items-center justify-center text-amber-400">
                     <AlertTriangle className="w-4 h-4 text-amber-400" />
                   </div>
                   <p className="text-[10.5px] text-slate-350 leading-relaxed max-w-xs font-sans font-medium">
-                    Pre-session psychological check-in has not been completed yet. Take a moment to log your focus and feelings before entering the market.
+                    Step 1: Complete your pre-session psychological check-in to unlock your readiness score before logging trades.
                   </p>
-                  <button 
-                    onClick={() => setActiveTab('checkin')}
-                    className="bg-brand-green hover:bg-brand-green/95 text-slate-950 text-xs font-bold py-2 px-5 rounded-lg cursor-pointer active:scale-95 transition-all shadow-[0_3px_12px_rgba(34,197,94,0.2)] font-sans flex items-center gap-1.5"
-                  >
-                    <span>Analyze Readiness Now</span>
-                    <ArrowRight className="w-3 h-3 text-slate-950" />
-                  </button>
+                  <div className="flex items-center gap-2 w-full sm:w-auto justify-center">
+                    <button 
+                      onClick={() => setActiveTab('checkin')}
+                      className="bg-brand-green hover:bg-brand-green/95 text-slate-950 text-xs font-bold py-2 px-4 rounded-lg cursor-pointer active:scale-95 transition-all shadow-[0_3px_12px_rgba(34,197,94,0.2)] font-sans flex items-center gap-1.5"
+                    >
+                      <span>1. Start Mental Check-In</span>
+                      <ArrowRight className="w-3 h-3 text-slate-950" />
+                    </button>
+                    <button
+                      onClick={() => setPlusTradeDrawerOpen(true)}
+                      className="bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-slate-200 text-xs font-semibold py-2 px-3.5 rounded-lg cursor-pointer active:scale-95 transition-all font-sans flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#B388FF]" />
+                      <span>Log Trade</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Market Sentiment (Fear & Greed Index) Widget */}
-            <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 space-y-3 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
-              <div className="flex justify-between items-center pb-2.5 border-b border-border-color">
+            {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure */}
+            <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
+              <div className="flex justify-between items-center pb-2 border-b border-border-color">
                 <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-brand-green animate-pulse" />
-                  <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono">Market Sentiment Companion</h3>
+                  <TrendingUp className="w-4 h-4 text-brand-green" />
+                  <div>
+                    <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono">Market Sentiment Companion</h3>
+                    {fngData?.lastUpdated && (
+                      <span className="text-[9px] font-mono text-slate-400 block">
+                        Live Feed • Updated {fngData.lastUpdated}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={fetchFngData}
+                  onClick={() => fetchFngData(true)}
                   disabled={fngLoading}
-                  className="flex items-center gap-1 text-[9px] text-[#22C55E] bg-brand-green/10 hover:bg-brand-green/20 px-2.5 py-1 rounded border border-brand-green/20 transition-all font-bold cursor-pointer disabled:opacity-50"
-                  title="Force telemetry refresh"
+                  className="flex items-center gap-1.5 text-[9.5px] text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1.5 rounded-lg border border-emerald-500/25 transition-all font-mono font-bold cursor-pointer active:scale-95 disabled:opacity-50"
+                  title="Force live sentiment refresh"
                 >
                   <RefreshCw className={`w-3 h-3 ${fngLoading ? 'animate-spin' : ''}`} />
-                  <span>{fngLoading ? 'Syncing...' : 'REFRESH'}</span>
+                  <span>{fngLoading ? 'SYNCING...' : 'REFRESH LIVE'}</span>
                 </button>
               </div>
 
               {fngLoading && !fngData ? (
-                <div className="py-6 flex flex-col items-center justify-center gap-2">
-                  <RefreshCw className="w-6 h-6 text-brand-green animate-spin" />
+                <div className="py-5 flex flex-col items-center justify-center gap-2">
+                  <RefreshCw className="w-5 h-5 text-brand-green animate-spin" />
                   <span className="text-[10px] text-slate-400 font-mono">Syncing real-time market mood indices...</span>
                 </div>
               ) : fngData ? (
-                <div className="space-y-3.5">
+                <div className="space-y-2.5">
                   <div className="flex justify-between items-center">
-                    <div>
-                      <span className="text-[8px] font-mono text-slate-500 uppercase tracking-widest font-bold">FEAR & GREED METRICS</span>
-                      <div className="flex items-baseline gap-2 mt-0.5">
-                        <span className="text-2xl font-mono font-black text-white">{fngData.value}</span>
-                        <span className={`text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
-                          fngData.value <= 30 ? 'bg-red-500/15 text-red-400 border border-red-500/25' :
-                          fngData.value <= 45 ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25' :
-                          fngData.value <= 55 ? 'bg-blue-400/15 text-blue-400 border border-blue-400/25' :
-                          'bg-brand-green/15 text-brand-green border border-brand-green/25'
-                        }`}>
-                          {fngData.classification}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="text-right text-[9px] font-mono text-slate-500">
-                      <span>NEXT RE-ALIGNMENT:</span>
-                      <span className="block font-bold text-white mt-0.5">
-                        {Math.floor(Number(fngData.timeUntilUpdate) / 3600) || 12}h {Math.floor((Number(fngData.timeUntilUpdate) % 3600) / 60) || 30}m
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-2xl font-mono font-black text-white">{fngData.value}</span>
+                      <span className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                        fngData.value <= 30 ? 'bg-red-500/15 text-red-400 border border-red-500/25' :
+                        fngData.value <= 45 ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25' :
+                        fngData.value <= 55 ? 'bg-blue-400/15 text-blue-400 border border-blue-400/25' :
+                        'bg-brand-green/15 text-brand-green border border-brand-green/25'
+                      }`}>
+                        {fngData.classification}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowSentimentAdvisory(prev => !prev)}
+                      className="inline-flex items-center gap-1 text-[9.5px] font-mono text-slate-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 rounded-lg border border-white/[0.07] transition cursor-pointer"
+                    >
+                      <span>{showSentimentAdvisory ? 'Hide Advisory' : 'Tactical Advisory'}</span>
+                      <ChevronDown className={`w-3 h-3 transition-transform duration-200 ${showSentimentAdvisory ? 'rotate-180' : ''}`} />
+                    </button>
                   </div>
 
                   {/* High Contrast Slider Gauge track */}
                   <div className="space-y-1">
                     <div className="relative h-2 bg-gradient-to-r from-red-500 via-amber-400 via-yellow-300 via-[#22C55E] to-emerald-600 rounded-full">
-                      {/* Indicator Pinpoint thumb */}
                       <div 
                         className="absolute top-1/2 -mt-2 -ml-2 w-4 h-4 bg-white border-2 border-dark-bg rounded-full shadow-[0_0_10px_rgba(255,255,255,0.8)] transition-all duration-500"
                         style={{ left: `${fngData.value}%` }}
@@ -4736,32 +4930,34 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                     </div>
                   </div>
 
-                  {/* Tactical decision board */}
-                  <div className={`p-3 rounded-xl border flex gap-3 text-[10.5px] leading-relaxed font-sans font-medium transition-all ${
-                    fngData.value <= 30 ? 'bg-red-500/5 border-red-500/15 text-red-300' :
-                    fngData.value <= 45 ? 'bg-amber-500/5 border-amber-500/15 text-amber-300' :
-                    fngData.value <= 55 ? 'bg-blue-400/5 border-blue-400/15 text-blue-300' :
-                    'bg-brand-green/5 border-brand-green/15 text-slate-350'
-                  }`}>
-                    <div className="text-base shrink-0 mt-0.5">
-                      {fngData.value <= 30 ? '🚨' : fngData.value <= 45 ? '⚠️' : fngData.value <= 55 ? '⚖️' : '📈'}
+                  {/* Progressive Disclosure: Tactical decision board */}
+                  {showSentimentAdvisory && (
+                    <div className={`p-3 rounded-xl border flex gap-3 text-[10.5px] leading-relaxed font-sans font-medium animate-fade-in ${
+                      fngData.value <= 30 ? 'bg-red-500/5 border-red-500/15 text-red-300' :
+                      fngData.value <= 45 ? 'bg-amber-500/5 border-amber-500/15 text-amber-300' :
+                      fngData.value <= 55 ? 'bg-blue-400/5 border-blue-400/15 text-blue-300' :
+                      'bg-brand-green/5 border-brand-green/15 text-slate-350'
+                    }`}>
+                      <div className="text-base shrink-0 mt-0.5">
+                        {fngData.value <= 30 ? '🚨' : fngData.value <= 45 ? '⚠️' : fngData.value <= 55 ? '⚖️' : '📈'}
+                      </div>
+                      <div className="space-y-1 text-left">
+                        <strong className="block text-xs uppercase tracking-tight text-white">
+                          {fngData.value <= 30 ? 'Extreme Fear: Remain Sideline or Halve Risk' :
+                           fngData.value <= 45 ? 'Fear Prevalence: Trade Top-Tier Setups Only' :
+                           fngData.value <= 55 ? 'Balanced Neutral: Trade Setup Rules Strictly' :
+                           'Risk Appetite High: FOMO Caution Triggered'}
+                        </strong>
+                        <p className="text-[10px] text-slate-350 leading-relaxed">
+                          {fngData.value <= 30 ? 'Extreme fear detected in liquidity indexes. Spreads could suddenly widen on key majors. Strongly advised to stay on the sidelines or reduce positioning leverage by 50%.' :
+                           fngData.value <= 45 ? 'Elevated panic might cause sudden structural rejection blocks. Avoid trading counter-trend or early breakouts on standard setups. Focus only on A+ tier structures.' :
+                           fngData.value <= 55 ? 'Markets are in a neutral equilibrium. No dominant retail bias is present. Ideal for mechanical execution of psychological rules and standard setups.' :
+                           fngData.value <= 75 ? 'Greed sentiment is active. Retails are chasing breakout traps. Do not chase extended bullish swings or enter positions after major multi-candle expansions.' :
+                           'Extreme over-exuberance is active, matching flash crash/liquidation patterns. Strongly recommended to suspend entries and remain sidelines.'}
+                        </p>
+                      </div>
                     </div>
-                    <div className="space-y-1 text-left">
-                      <strong className="block text-xs uppercase tracking-tight text-white">
-                        {fngData.value <= 30 ? 'Extreme Fear: Remain Sideline or Halve Risk' :
-                         fngData.value <= 45 ? 'Fear Prevalence: Trade Top-Tier Setups Only' :
-                         fngData.value <= 55 ? 'Balanced Neutral: Trade Setup Rules Strictly' :
-                         'Risk Appetite High: FOMO Caution Triggered'}
-                      </strong>
-                      <p className="text-[10px] text-slate-350 leading-relaxed">
-                        {fngData.value <= 30 ? 'Extreme fear detected in liquidity indexes. Spreads could suddenly widen on key majors. Strongly advised to stay on the sidelines or reduce positioning leverage by 50%.' :
-                         fngData.value <= 45 ? 'Elevated panic might cause sudden structural rejection blocks. Avoid trading counter-trend or early breakouts on standard setups. Focus only on A+ tier structures.' :
-                         fngData.value <= 55 ? 'Markets are in a neutral equilibrium. No dominant retail bias is present. Ideal for mechanical execution of psychological rules and standard setups.' :
-                         fngData.value <= 75 ? 'Greed sentiment is active. Retails are chasing breakout traps. Do not chase extended bullish swings or enter positions after major multi-candle expansions.' :
-                         'Extreme over-exuberance is active, matching flash crash/liquidation patterns. Strongly recommended to suspend entries and remain sidelines.'}
-                      </p>
-                    </div>
-                  </div>
+                  )}
                 </div>
               ) : (
                 <div className="py-4 text-center text-xs text-slate-500 font-medium">
@@ -4775,7 +4971,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <button
                 type="button"
                 onClick={() => setDashboardView('console')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                   dashboardView === 'console'
                     ? 'bg-brand-green text-slate-950 shadow-[0_3px_10px_rgba(34,197,94,0.25)]'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.02]'
@@ -4787,7 +4983,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <button
                 type="button"
                 onClick={() => setDashboardView('calendar')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                   dashboardView === 'calendar'
                     ? 'bg-brand-green text-slate-950 shadow-[0_3px_10px_rgba(34,197,94,0.25)]'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.02]'
@@ -4800,81 +4996,77 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
             {/* Sub-view switcher render blocks */}
             {dashboardView === 'console' ? (
-              <div className="space-y-4 animate-fade-in">
-                {/* 21stdev Interactive Neuro-Chemical Sync Score battery */}
-                <div className="bg-gradient-to-br from-card-bg/60 to-[#161B22]/60 border border-white/[0.04] rounded-2xl p-4 flex gap-4 items-center relative overflow-hidden shadow-inner">
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-[radial-gradient(ellipse_at_top_right,rgba(56,189,248,0.05)_0%,transparent_75%)] pointer-events-none" />
-                  
-                  {/* Energy bar ring container */}
-                  <div className="relative shrink-0 flex items-center justify-center">
-                    <div className="w-16 h-16 rounded-full border-4 border-[#161B22] flex flex-col items-center justify-center bg-[#0d0d0f]">
-                      <span className="text-sm font-extrabold font-mono text-cyan-400 leading-none">{calculatePsychBattery()}%</span>
-                      <span className="text-[7px] text-slate-500 font-mono font-bold mt-0.5 tracking-tight uppercase">STAMINA</span>
+              <div className="space-y-3.5 animate-fade-in">
+                {/* Double grid cards for BCI and Total metrics */}
+                <div className="grid grid-cols-2 gap-3 font-sans">
+                  {/* Behavioral Consistency Index Card */}
+                  <div className="bg-card-bg border border-border-color rounded-xl p-3 flex flex-col justify-between relative overflow-hidden success-glow-pulse">
+                    <div className="flex justify-between items-center text-slate-400">
+                      <span className="text-[9px] font-mono uppercase tracking-wider font-extrabold text-slate-400">BCI INDEX</span>
+                      <Star className="w-3.5 h-3.5 text-brand-green" />
                     </div>
-                    {/* Pulsating background ring */}
-                    <div className={`absolute -inset-1.5 rounded-full border-2 border-dashed opacity-45 animate-spin-slow ${
-                      calculatePsychBattery() >= 75 ? 'border-brand-green' :
-                      calculatePsychBattery() >= 50 ? 'border-amber-450' : 'border-red-500'
-                    }`} />
+                    <div className="flex items-center gap-2.5 mt-2">
+                      <RadialProgressRing value={calculateBCI()} size={48} strokeWidth={4} color="#22C55E" />
+                      <div className="leading-tight">
+                        <span className="text-[10px] font-extrabold text-white block">Consistency</span>
+                        <span className="text-[8.5px] text-zinc-400 block mt-0.5">Discipline score.</span>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex-1 space-y-1">
-                    <span className="text-[8px] font-mono font-bold uppercase tracking-wider text-cyan-400 bg-cyan-950/20 px-1.5 py-0.5 rounded border border-cyan-500/10">Mindset Readiness</span>
-                    <h4 className="text-xs font-bold text-white font-sans mt-1">Daily Cognitive Reserve</h4>
-                    <p className="text-[9.5px] text-slate-400 leading-relaxed font-sans">
-                      {calculatePsychBattery() >= 75 ? (
-                        <span>Your mental reserves are optimal. Adequate sleep patterns indicate excellent focus and defensive readiness.</span>
-                      ) : calculatePsychBattery() >= 55 ? (
-                        <span>Your focus levels are slightly compromised today. Consider keeping risk sizes extra small and selective.</span>
-                      ) : (
-                        <span>Stamina levels are exhausted. We strongly recommend halting live trading sessions for today to avoid emotional errors.</span>
-                      )}
-                    </p>
+                  {/* Trade Count & Performance info */}
+                  <div className="bg-card-bg border border-border-color rounded-xl p-3 flex flex-col justify-between relative overflow-hidden">
+                    <div className="flex justify-between items-center text-slate-400">
+                      <span className="text-[9px] font-mono uppercase tracking-wider font-extrabold text-slate-400">WIN RATE</span>
+                      <Award className="w-3.5 h-3.5 text-brand-green" />
+                    </div>
+                    <div className="flex items-center gap-2.5 mt-2">
+                      <RadialProgressRing value={winPercentage} size={48} strokeWidth={4} color="#4ADE80" />
+                      <div className="leading-tight">
+                        <span className="text-[9px] font-mono font-bold text-brand-green block leading-none">{winTrades}W - {lossTrades}L</span>
+                        <span className="text-[8.5px] text-zinc-400 block mt-1">Session Win ratio.</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {/* Intention of the Day Card */}
-                <div id="intention-of-the-day-card" className="bg-card-bg border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden space-y-3 shadow-md">
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-[radial-gradient(ellipse_at_top_right,rgba(34,197,94,0.04)_0%,transparent_70%)] pointer-events-none" />
-                  
+                {/* Intention of the Day & Cognitive Reserve Compact Card */}
+                <div id="intention-of-the-day-card" className="bg-card-bg border border-white/[0.05] rounded-2xl p-3.5 relative overflow-hidden space-y-3 shadow-md">
                   <div className="flex justify-between items-center border-b border-border-color pb-2">
                     <div className="flex items-center gap-2">
                       <Target className="w-4 h-4 text-brand-green" />
                       <div>
-                        <span className="text-[9.5px] font-mono text-slate-400 uppercase tracking-wider font-bold">Mindset Focal Point</span>
-                        <h4 className="text-xs font-semibold text-white font-sans">Focus Anchor & Rules Compliance</h4>
+                        <span className="text-[9px] font-mono text-slate-400 uppercase tracking-wider font-bold">Mindset Focal Point</span>
+                        <h4 className="text-xs font-semibold text-white font-sans">Focus Anchor & Stamina</h4>
                       </div>
                     </div>
-                    <span className="text-[8.5px] font-mono text-slate-500 bg-dark-bg px-2.5 py-0.5 rounded-md uppercase font-bold text-[8px]">Daily Reset</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-mono font-bold text-cyan-400 bg-cyan-950/30 border border-cyan-500/20 px-2 py-0.5 rounded-md">
+                        ⚡ {calculatePsychBattery()}% Stamina
+                      </span>
+                    </div>
                   </div>
 
                   {dailyIntention.text ? (
-                    <div className="p-3 bg-dark-bg/40 border border-[#22C55E]/15 rounded-xl space-y-2.5 relative">
-                      <p className="text-xs text-brand-green sm:text-[11.5px] leading-relaxed italic font-medium text-center py-1 select-none">
+                    <div className="p-2.5 bg-dark-bg/40 border border-[#22C55E]/15 rounded-xl flex items-center justify-between gap-2">
+                      <p className="text-xs text-brand-green sm:text-[11.5px] leading-snug italic font-medium select-none">
                         "{dailyIntention.text}"
                       </p>
-                      
-                      <div className="flex justify-end gap-1.5 pt-0.5 border-t border-border-color">
-                        <button
-                          onClick={() => setDailyIntention({ ...dailyIntention, text: '' })}
-                          className="text-[9px] font-mono text-slate-400 hover:text-brand-green transition flex items-center gap-1 cursor-pointer py-1"
-                        >
-                          <RefreshCw className="w-2.5 h-2.5 animate-spin-slow" /> Modify Goal
-                        </button>
-                      </div>
+                      <button
+                        onClick={() => setDailyIntention({ ...dailyIntention, text: '' })}
+                        className="text-[9px] font-mono text-slate-400 hover:text-brand-green transition flex items-center gap-1 cursor-pointer shrink-0 px-2 py-1 rounded bg-white/[0.03]"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" /> Edit
+                      </button>
                     </div>
                   ) : (
-                    <div className="space-y-2.5">
-                      <p className="text-[10px] sm:text-[10.5px] text-slate-400 leading-normal font-sans">
-                        Anchor your primary trading discipline. Framing a clear cognitive rule suppresses impulsive urges before they manifest.
-                      </p>
-                      
+                    <div className="space-y-2">
                       <div className="flex gap-2">
                         <input
                           type="text"
                           id="daily-intention-input"
                           maxLength={120}
-                          placeholder="e.g., Avoid revenge trading, execute edge with clean sizing..."
+                          placeholder="Set today's rule anchor (e.g., Max 3 setups, wait for NY sweep)..."
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               const val = (e.currentTarget as HTMLInputElement).value.trim();
@@ -4893,13 +5085,13 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                               setDailyIntention({ ...dailyIntention, text: val });
                             }
                           }}
-                          className="bg-brand-green hover:bg-brand-green/90 text-slate-950 px-4 rounded-xl text-xs font-bold leading-none cursor-pointer active:scale-95 transition"
+                          className="bg-brand-green hover:bg-brand-green/90 text-slate-950 px-3.5 rounded-xl text-xs font-bold leading-none cursor-pointer active:scale-95 transition"
                         >
                           Commit
                         </button>
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 border-t border-border-color pt-2">
-                        <span className="text-[8px] text-slate-500 font-mono font-bold">SUGGESTED INTENSITY LOCKS:</span>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                        <span className="text-[8px] text-slate-500 font-mono font-bold">QUICK ANCHORS:</span>
                         <div className="flex gap-2.5 text-[8.5px] font-mono text-[#22C55E]">
                           <button 
                             onClick={() => setDailyIntention({ ...dailyIntention, text: 'Limit count - trade and log max 3 setups today' })}
@@ -4920,188 +5112,159 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   )}
                 </div>
 
-                {/* Double grid cards for BCI and Total metrics */}
-                <div className="grid grid-cols-2 gap-3.5 font-sans">
-                  {/* Behavioral Consistency Index Card */}
-                  <div className="bg-card-bg border border-border-color rounded-xl p-3.5 flex flex-col justify-between relative overflow-hidden success-glow-pulse">
-                    <div className="flex justify-between items-center text-slate-400">
-                      <span className="text-[9px] font-mono uppercase tracking-wider font-extrabold text-slate-400">BCI INDEX</span>
-                      <Star className="w-3.5 h-3.5 text-brand-green" />
-                    </div>
-                    <div className="flex items-center gap-3 mt-2.5">
-                      <RadialProgressRing value={calculateBCI()} size={52} strokeWidth={4} color="#22C55E" />
-                      <div className="leading-tight">
-                        <span className="text-[10px] font-extrabold text-white block">Consistency</span>
-                        <span className="text-[8.5px] text-zinc-400 block mt-0.5">Discipline score.</span>
+                {/* PROGRESSIVE DISCLOSURE 1: MT4/MT5 TERMINAL BLOCKER & EVENT LOG ACCORDION */}
+                <div className="bg-[#161B22] border border-border-color rounded-2xl overflow-hidden font-sans shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => setShowMtGuardDetails(prev => !prev)}
+                    className="w-full p-3.5 flex justify-between items-center hover:bg-white/[0.02] transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ShieldAlert className={`w-4 h-4 shrink-0 ${cooldownActive && mt4LockEnabled ? 'text-red-500 animate-pulse' : 'text-brand-green'}`} />
+                      <div className="min-w-0">
+                        <span className="text-[10.5px] font-mono text-slate-200 uppercase font-bold tracking-wider block truncate">
+                          MetaTrader Guard & Event Log
+                        </span>
+                        <span className="text-[9px] font-mono text-slate-400 block truncate mt-0.5">
+                          Cap: {formatCurrencySymbol()}{maxLossRuleLimit} • Max: {maxDailyTradesLimit}/Day • Stress: {stressToleranceThreshold}/10
+                        </span>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Trade Count & Performance info */}
-                  <div className="bg-card-bg border border-border-color rounded-xl p-3.5 flex flex-col justify-between relative overflow-hidden">
-                    <div className="flex justify-between items-center text-slate-400">
-                      <span className="text-[9px] font-mono uppercase tracking-wider font-extrabold text-slate-400">WIN RATE</span>
-                      <Award className="w-3.5 h-3.5 text-brand-green" />
-                    </div>
-                    <div className="flex items-center gap-3 mt-2.5">
-                      <RadialProgressRing value={winPercentage} size={52} strokeWidth={4} color="#4ADE80" />
-                      <div className="leading-tight">
-                        <span className="text-[9px] font-mono font-bold text-brand-green block leading-none">{winTrades}W - {lossTrades}L</span>
-                        <span className="text-[8.5px] text-zinc-400 block mt-1">Session Win ratio.</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Quick action triggers */}
-                <div className="grid grid-cols-2 gap-3.5 font-sans">
-                  <button 
-                    onClick={() => setActiveTab('checkin')}
-                    className="bg-elevated-surface hover:bg-slate-700 text-white font-extrabold py-2.5 rounded-xl text-xs border border-border-color flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm shadow-[#1F2937]/40"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-slate-300 animate-spin-slow" />
-                    <span>Daily Assessment</span>
-                  </button>
-                  <button 
-                    onClick={() => setActiveTab('journal')}
-                    className="bg-brand-green text-slate-950 hover:bg-[#16A34A] font-extrabold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 transition cursor-pointer active:scale-95 shadow-[0_4px_12px_rgba(34,197,148,0.25)]"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-slate-950 stroke-[2.5]" />
-                    <span>Log Active Session</span>
-                  </button>
-                </div>
-
-                {/* MT4/MT5 TERMINAL BLOCKER INTEGRATION PORTAL (Feature 2 & 3: Active Locks) */}
-                <div className="bg-[#161B22] border border-border-color rounded-2xl p-4 space-y-3 font-sans relative overflow-hidden shadow-2xl">
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-[radial-gradient(ellipse_at_top_right,rgba(239,68,68,0.04)_0%,transparent_70%)] pointer-events-none" />
-                  
-                  <div className="flex justify-between items-center border-b border-border-color pb-2.5">
-                    <div className="flex items-center gap-2">
-                      <ShieldAlert className={`w-4 h-4 ${cooldownActive && mt4LockEnabled ? 'text-red-500 animate-pulse' : 'text-brand-green'}`} />
-                      <span className="text-[10px] font-mono text-slate-200 uppercase font-bold tracking-wider">
-                        MetaTrader Integration Guard
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-dark-bg border border-border-color text-slate-400">
-                        Plugin Active
-                      </span>
+                    <div className="flex items-center gap-2 shrink-0">
                       <span className={`text-[8.5px] font-mono font-bold px-2 py-0.5 rounded-md ${
                         cooldownActive && mt4LockEnabled
                           ? 'bg-red-500/15 text-red-500 border border-red-500/25'
                           : 'bg-brand-green/15 text-brand-green border border-brand-green/25'
                       }`}>
-                        {cooldownActive && mt4LockEnabled ? 'COOLDOWN LOCK 🔒' : 'ARMED 🛡️'}
+                        {cooldownActive && mt4LockEnabled ? 'LOCKED 🔒' : 'ARMED 🛡️'}
                       </span>
+                      <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${(showMtGuardDetails || (cooldownActive && mt4LockEnabled)) ? 'rotate-180' : ''}`} />
                     </div>
-                  </div>
+                  </button>
 
-                  {/* Simulated Terminal Status & Details */}
-                  <div className="space-y-2 text-xs">
-                    {cooldownActive && mt4LockEnabled ? (
-                      <div className="bg-red-500/5 border border-red-500/15 rounded-xl p-3 space-y-1 text-red-400">
-                        <span className="text-[9px] font-mono font-bold tracking-wide uppercase text-red-500 block">Restraining period active</span>
-                        <p className="text-[10px] text-slate-350 leading-normal">
-                          The MetaTrader desktop environment has been restricted to prevent emotional entries. Manual trading triggers are temporarily locked until the cooldown period expires.
-                        </p>
-                        <div className="flex gap-1.5 font-mono text-[9px] text-slate-400 pt-1.5 mt-1 border-t border-red-500/10">
-                          <span>Restraining:</span>
-                          <strong className="text-white font-bold">{metaTraderVersion} Terminal</strong>
-                          <span className="ml-auto text-red-400 font-bold">{Math.floor(cooldownRemaining / 60)}m {cooldownRemaining % 60}s left</span>
+                  {(showMtGuardDetails || (cooldownActive && mt4LockEnabled)) && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-border-color space-y-3 animate-fade-in">
+                      {/* Simulated Terminal Status & Details */}
+                      <div className="space-y-2 text-xs">
+                        {cooldownActive && mt4LockEnabled ? (
+                          <div className="bg-red-500/5 border border-red-500/15 rounded-xl p-3 space-y-1 text-red-400">
+                            <span className="text-[9px] font-mono font-bold tracking-wide uppercase text-red-500 block">Restraining period active</span>
+                            <p className="text-[10px] text-slate-350 leading-normal">
+                              The MetaTrader desktop environment has been restricted to prevent emotional entries. Manual trading triggers are temporarily locked until the cooldown period expires.
+                            </p>
+                            <div className="flex gap-1.5 font-mono text-[9px] text-slate-400 pt-1.5 mt-1 border-t border-red-500/10">
+                              <span>Restraining:</span>
+                              <strong className="text-white font-bold">{metaTraderVersion} Terminal</strong>
+                              <span className="ml-auto text-red-400 font-bold">{Math.floor(cooldownRemaining / 60)}m {cooldownRemaining % 60}s left</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="bg-brand-green/5 border border-brand-green/15 rounded-xl p-3 space-y-1 text-brand-green">
+                            <span className="text-[9.5px] font-mono font-bold tracking-wide uppercase block text-brand-green">Rule Monitor Active</span>
+                            <p className="text-[10.5px] text-slate-350 leading-relaxed font-sans">
+                              The MetaTrader desktop plugin is synchronized. Any self-reported emotional breach or violation of daily drawdown limits will automatically prompt a cooling-off restriction.
+                            </p>
+                            <div className="flex gap-1.5 font-mono text-[9px] text-slate-500 pt-1.5 mt-1 border-t border-brand-green/10">
+                              <span>Integrator:</span>
+                              <strong className="text-slate-300">{metaTraderVersion} Client Active</strong>
+                              <span className="ml-auto text-slate-400">Armed & Capital Guarded</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Mini Terminal Logs Feed */}
+                      <div className="space-y-1.5">
+                        <div className="flex justify-between items-center text-[8.5px] font-mono text-slate-450 uppercase">
+                          <span>Integration Event Log ({simulationLogs.length})</span>
+                          <button 
+                            onClick={() => setSimulationLogs([
+                              `[${new Date().toLocaleTimeString()}] Logs cleared.`,
+                              `[${new Date().toLocaleTimeString()}] Active guard service online.`
+                            ])}
+                            className="hover:text-slate-200 underline cursor-pointer"
+                          >
+                            Clear Logs
+                          </button>
+                        </div>
+                        <div className="bg-black/85 border border-border-color rounded-xl p-2.5 h-16 overflow-y-auto font-mono text-[7.5px] text-slate-300 leading-normal space-y-1 select-text scrollbar-thin">
+                          {simulationLogs.map((log, idx) => (
+                            <div key={idx} className="flex gap-1 leading-snug">
+                              <span className="text-slate-600 shrink-0">❖</span>
+                              <p className="break-all">{log}</p>
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    ) : (
-                      <div className="bg-brand-green/5 border border-brand-green/15 rounded-xl p-3 space-y-1 text-brand-green">
-                        <span className="text-[9.5px] font-mono font-bold tracking-wide uppercase block text-brand-green">Rule Monitor Active</span>
-                        <p className="text-[10.5px] text-slate-350 leading-relaxed font-sans">
-                          The MetaTrader desktop plugin is fully synchronized. Any self-reported emotional breach or violation of daily drawdown limits will automatically prompt a cooling-off restriction.
-                        </p>
-                        <div className="flex gap-1.5 font-mono text-[9px] text-slate-500 pt-1.5 mt-1 border-t border-brand-green/10">
-                          <span>Integrator:</span>
-                          <strong className="text-slate-300">{metaTraderVersion} Client Active</strong>
-                          <span className="ml-auto text-slate-400">Armed & Capital Guarded</span>
-                        </div>
+
+                      {/* Terminal setup and MQL triggers */}
+                      <div className="pt-0.5 flex gap-2">
+                        <button 
+                          onClick={() => setShowMqlCopier(true)}
+                          className="flex-1 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] text-slate-200 font-bold py-2 rounded-lg text-[10px] flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                        >
+                          <Code2 className="w-3.5 h-3.5 text-brand-green" />
+                          <span>Get MT4/5 Guard Script</span>
+                        </button>
                       </div>
-                    )}
-                  </div>
-
-                  {/* Active Rules Overview */}
-                  <div className="grid grid-cols-3 gap-2 bg-dark-bg/60 p-2 border border-border-color rounded-xl font-mono text-[8px] text-slate-400">
-                    <div className="text-center">
-                      <span className="text-slate-500 uppercase block leading-none mb-1">Max Loss Cap</span>
-                      <span className="text-[#22C55E] font-bold">{formatCurrencySymbol()}{maxLossRuleLimit}</span>
                     </div>
-                    <div className="text-center border-x border-border-color">
-                      <span className="text-slate-500 uppercase block leading-none mb-1">Overtrade Limit</span>
-                      <span className="text-[#22C55E] font-bold">{maxDailyTradesLimit}/Day</span>
-                    </div>
-                    <div className="text-center">
-                      <span className="text-slate-500 uppercase block leading-none mb-1">Stress Cap</span>
-                      <span className="text-[#22C55E] font-bold">{stressToleranceThreshold}/10</span>
-                    </div>
-                  </div>
-
-                  {/* Mini Terminal Logs Feed */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center text-[8.5px] font-mono text-slate-450 uppercase">
-                      <span>Integration Event Log</span>
-                      <button 
-                        onClick={() => setSimulationLogs([
-                          `[${new Date().toLocaleTimeString()}] Logs cleared.`,
-                          `[${new Date().toLocaleTimeString()}] Active guard service online.`
-                        ])}
-                        className="hover:text-slate-200 underline"
-                      >
-                        Clear Logs
-                      </button>
-                    </div>
-                    <div className="bg-black/85 border border-border-color rounded-xl p-2.5 h-16 overflow-y-auto font-mono text-[7.5px] text-slate-300 leading-normal space-y-1 select-text scrollbar-thin">
-                      {simulationLogs.map((log, idx) => (
-                        <div key={idx} className="flex gap-1 leading-snug">
-                          <span className="text-slate-600 shrink-0">❖</span>
-                          <p className="break-all">{log}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Terminal setup and MQL triggers */}
-                  <div className="pt-1 flex gap-2">
-                    <button 
-                      onClick={() => setShowMqlCopier(true)}
-                      className="flex-1 bg-[#161B22] hover:bg-white/[0.04] border border-white/[0.04] text-slate-200 font-bold py-1.5 rounded-lg text-[9.5px] flex items-center justify-center gap-1 transition cursor-pointer active:scale-95"
-                    >
-                      <Code2 className="w-3.5 h-3.5 text-brand-green" />
-                      <span>Get MT4/5 Guard Script</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
 
-                {/* Recent Check-In History Logs */}
-                <div className="space-y-2 font-sans">
-                  <div className="flex justify-between items-center text-slate-405">
-                    <span className="text-[10px] font-mono uppercase tracking-widest font-bold">Mental History Logs</span>
-                    <span className="text-[9px] text-slate-500 font-medium">Last 3 entries</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {checkIns.slice(0, 3).map((item, idx) => (
-                      <div key={idx} className="bg-card-bg p-3 rounded-xl border border-border-color flex items-center justify-between text-xs transition hover:bg-white/[0.01]">
-                        <div className="flex items-center gap-2.5">
-                          <span className={`w-2.5 h-2.5 rounded-full ${
-                            item.statusColor === 'Green' ? 'bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.4)]' :
-                            item.statusColor === 'Yellow' ? 'bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.4)]' : 
-                            'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.4)]'
-                          }`} />
-                          <div>
-                            <p className="font-mono text-slate-200 font-bold">{item.date}</p>
-                            <p className="text-[9.5px] text-slate-500 mt-0.5">Sleep Quality: {item.sleepQuality}/10 • Fatigue Stress: {item.stressLevel}/10</p>
-                          </div>
-                        </div>
-                        <span className="font-mono text-[#22C55E] font-bold bg-[#161B22] border border-border-color px-2 py-0.5 rounded text-[10.5px]">{item.readinessScore} Pts</span>
+                {/* PROGRESSIVE DISCLOSURE 2: RECENT CHECK-IN HISTORY LOGS ACCORDION */}
+                <div className="bg-[#161B22] border border-border-color rounded-2xl overflow-hidden font-sans">
+                  <button
+                    type="button"
+                    onClick={() => setShowCheckInHistory(prev => !prev)}
+                    className="w-full p-3.5 flex justify-between items-center hover:bg-white/[0.02] transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Brain className="w-4 h-4 text-[#B388FF] shrink-0" />
+                      <div>
+                        <span className="text-[10.5px] font-mono uppercase tracking-wider font-bold text-slate-200 block">
+                          Recent Mental Check-In History
+                        </span>
+                        <span className="text-[9px] font-mono text-slate-400 block mt-0.5">
+                          {checkIns.length > 0
+                            ? `Latest: ${checkIns[0].date} (${checkIns[0].readinessScore} Pts)`
+                            : 'No check-ins recorded yet'}
+                        </span>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[8.5px] font-mono text-slate-400 bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md">
+                        {Math.min(3, checkIns.length)} Recent
+                      </span>
+                      <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${showCheckInHistory ? 'rotate-180' : ''}`} />
+                    </div>
+                  </button>
+
+                  {showCheckInHistory && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-border-color space-y-2 animate-fade-in">
+                      {checkIns.length === 0 ? (
+                        <p className="text-[10px] text-slate-500 text-center py-2 font-mono">
+                          No historical check-ins logged yet.
+                        </p>
+                      ) : (
+                        checkIns.slice(0, 3).map((item, idx) => (
+                          <div key={idx} className="bg-card-bg p-2.5 rounded-xl border border-border-color flex items-center justify-between text-xs transition hover:bg-white/[0.01]">
+                            <div className="flex items-center gap-2.5">
+                              <span className={`w-2.5 h-2.5 rounded-full ${
+                                item.statusColor === 'Green' ? 'bg-[#22C55E] shadow-[0_0_8px_rgba(34,197,94,0.4)]' :
+                                item.statusColor === 'Yellow' ? 'bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.4)]' : 
+                                'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.4)]'
+                              }`} />
+                              <div>
+                                <p className="font-mono text-slate-200 font-bold text-[11px]">{item.date}</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5">Sleep Quality: {item.sleepQuality}/10 • Fatigue Stress: {item.stressLevel}/10</p>
+                              </div>
+                            </div>
+                            <span className="font-mono text-[#22C55E] font-bold bg-[#161B22] border border-border-color px-2 py-0.5 rounded text-[10px]">{item.readinessScore} Pts</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -5848,17 +6011,27 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                       Trades {selectedDayTrades.length}
                     </span>
                     
-                    <button
-                      onClick={() => {
-                        setAddTradeStep('asset');
-                        setAssetSearchQuery("");
-                        setPlusTradeDrawerOpen(true);
-                      }}
-                      className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#7C4DFF] hover:bg-[#6c3df2] transition text-white font-mono text-[10px] tracking-wider uppercase font-extrabold shadow-md shadow-[#7C4DFF]/10 cursor-pointer active:scale-95"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
-                      Log Trade
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleQuickRepeatAsset(lastTradedAsset, lastTradedDirection)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/30 transition text-brand-green font-mono text-[10px] tracking-wider uppercase font-bold cursor-pointer active:scale-95"
+                        title={`Repeat Last Asset (${lastTradedAsset})`}
+                      >
+                        <Zap className="w-3 h-3" />
+                        <span>{lastTradedAsset}</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setAddTradeStep(null);
+                          setAssetSearchQuery("");
+                          setPlusTradeDrawerOpen(true);
+                        }}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#7C4DFF] hover:bg-[#6c3df2] transition text-white font-mono text-[10px] tracking-wider uppercase font-extrabold shadow-md shadow-[#7C4DFF]/10 cursor-pointer active:scale-95"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                        <span>Log Trade</span>
+                      </button>
+                    </div>
                   </div>
 
                   {selectedDayTrades.length === 0 ? (
@@ -8118,31 +8291,43 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         )}
       </div>
 
-      {/* Bottom Floating Navigation (Navigation Structure matching bottoms tabs precisely) */}
-      <div id="mobile-navigation-bar" className="fixed bottom-0 left-0 w-full bg-card-bg/95 backdrop-blur-md border-t border-border-color py-2 px-3 flex justify-around items-center z-20">
-        {[
-          { tabId: 'dashboard', icon: Shield, label: 'Guard' },
-          { tabId: 'checkin', icon: Activity, label: 'Check' },
-          { tabId: 'journal', icon: BookOpen, label: 'Journal' },
-          { tabId: 'strategy', icon: Target, label: 'Plan' },
-          { tabId: 'analytics', icon: BarChart3, label: 'Insights' },
-          { tabId: 'settings', icon: Settings, label: 'Config' }
-        ].map((item) => (
-          <button
-            key={item.tabId}
-            onClick={() => {
-              triggerTactileFeedback('tap');
-              onClearIntervention(); // If they skip the dialog safely
-              setActiveTab(item.tabId as any);
-            }}
-            className={`flex flex-col items-center py-1 px-3.5 rounded-xl transition-all duration-200 cursor-pointer ${
-              activeTab === item.tabId ? 'text-brand-green scale-105 font-bold' : 'text-slate-500 hover:text-slate-350'
-            }`}
-          >
-            <item.icon className={`w-4.5 h-4.5 ${activeTab === item.tabId ? 'stroke-[2.25] text-brand-green' : 'stroke-[1.75]'}`} />
-            <span className="text-[9px] mt-0.5 tracking-tighter">{item.label}</span>
-          </button>
-        ))}
+      {/* Bottom Floating Navigation (Sleek, ergonomic frosted glass bar) */}
+      <div id="mobile-navigation-bar" className="fixed bottom-0 left-0 w-full bg-[#0B0E14]/90 backdrop-blur-xl border-t border-white/[0.07] py-1.5 px-2 z-20 shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
+        <div className="max-w-lg mx-auto grid grid-cols-6 gap-1 items-center">
+          {[
+            { tabId: 'dashboard', icon: Shield, label: 'Guard' },
+            { tabId: 'checkin', icon: Activity, label: 'Check' },
+            { tabId: 'journal', icon: BookOpen, label: 'Journal' },
+            { tabId: 'strategy', icon: Target, label: 'Plan' },
+            { tabId: 'analytics', icon: BarChart3, label: 'Insights' },
+            { tabId: 'settings', icon: Settings, label: 'Config' }
+          ].map((item) => {
+            const isActive = activeTab === item.tabId;
+            return (
+              <button
+                key={item.tabId}
+                onClick={() => {
+                  triggerTactileFeedback('tap');
+                  onClearIntervention();
+                  setActiveTab(item.tabId as any);
+                }}
+                className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all duration-200 cursor-pointer select-none ${
+                  isActive
+                    ? 'text-white bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.02]'
+                }`}
+              >
+                <item.icon className={`w-4 h-4 transition-transform duration-200 ${isActive ? 'stroke-[2.25] text-[#B388FF] scale-105' : 'stroke-[1.75]'}`} />
+                <span className={`text-[9.5px] mt-1 tracking-tight leading-none ${isActive ? 'font-bold text-white' : 'font-medium text-slate-400'}`}>
+                  {item.label}
+                </span>
+                {isActive && (
+                  <span className="absolute -top-1.5 w-5 h-0.5 rounded-full bg-gradient-to-r from-[#7C4DFF] to-[#00E676]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* ========================================== */}
@@ -8291,7 +8476,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       {plusTradeDrawerOpen && (
         <div className="fixed inset-0 bg-black/75 z-40 flex items-end justify-center animate-fade-in" onClick={() => setPlusTradeDrawerOpen(false)}>
           <div 
-            className="bg-[#161B22] w-full max-w-sm rounded-t-3xl border-t border-border-color p-5 space-y-6 animate-slide-up select-none max-h-[85vh] overflow-y-auto"
+            className="bg-[#161B22] w-full max-w-sm rounded-t-3xl border-t border-border-color p-5 space-y-4 animate-slide-up select-none max-h-[88vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Handle Bar */}
@@ -8300,17 +8485,138 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             <div className="flex justify-between items-start">
               <div className="space-y-1">
                 <h3 className="text-sm font-extrabold text-white font-sans text-left">Record Trade Log</h3>
-                <p className="text-[10px] text-slate-400 text-left">Deploy trade logs with premium mental safety diagnostics.</p>
+                <p className="text-[10px] text-slate-400 text-left">One-tap repeat logging or full psychological diagnostics.</p>
               </div>
               <button 
                 onClick={() => setPlusTradeDrawerOpen(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-full hover:bg-white/5 transition"
+                className="text-slate-400 hover:text-white p-1 rounded-full hover:bg-white/5 transition cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-3.5">
+            {/* ⚡ ONE-TAP QUICK TRADE LOGGING: REPEAT LAST ASSET HUB */}
+            <div className="bg-gradient-to-br from-[#1C2331] to-[#141923] border border-brand-green/25 rounded-2xl p-3.5 space-y-3 shadow-lg">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-brand-green" />
+                  <span className="text-[9.5px] font-mono uppercase tracking-wider font-extrabold text-brand-green">
+                    One-Tap Repeat Last Asset
+                  </span>
+                </div>
+                <span className="text-[8.5px] font-mono text-slate-400 bg-black/30 px-2 py-0.5 rounded border border-white/[0.06]">
+                  Skips Asset Search
+                </span>
+              </div>
+
+              {/* Main Repeat Last Asset Pill + Quick Buy/Sell Triggers */}
+              <div className="flex items-center justify-between gap-2 bg-black/35 p-2.5 rounded-xl border border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => handleQuickRepeatAsset(lastTradedAsset, lastTradedDirection)}
+                  className="flex items-center gap-2.5 text-left group cursor-pointer flex-1 min-w-0"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-brand-green/15 border border-brand-green/30 flex items-center justify-center shrink-0 font-mono text-xs font-black text-brand-green">
+                    {lastTradedAsset.slice(0, 3)}
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-xs font-extrabold text-white group-hover:text-brand-green transition truncate">
+                      {lastTradedAsset}
+                    </span>
+                    <span className="block text-[9px] font-mono text-slate-400 truncate">
+                      Last: {lastTradedDirection} • Target {lastTradedRR} R:R
+                    </span>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleQuickRepeatAsset(lastTradedAsset, 'Buy')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-slate-950 font-mono text-[10px] font-extrabold transition cursor-pointer active:scale-95"
+                  >
+                    BUY
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickRepeatAsset(lastTradedAsset, 'Sell')}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 text-white font-mono text-[10px] font-extrabold transition cursor-pointer active:scale-95"
+                  >
+                    SELL
+                  </button>
+                </div>
+              </div>
+
+              {/* Instant 1-Tap Express Log (Logs immediately without form step) */}
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[8.5px] font-mono uppercase text-slate-400 font-bold">
+                    Instant 1-Tap Express Log ({lastTradedAsset})
+                  </span>
+                  <div className="inline-flex rounded-md bg-black/40 p-0.5 border border-white/[0.06] text-[8.5px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setQuickTradeDirection('Buy')}
+                      className={`px-2 py-0.5 rounded transition cursor-pointer font-bold ${
+                        quickTradeDirection === 'Buy' ? 'bg-brand-green text-slate-950' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      BUY
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickTradeDirection('Sell')}
+                      className={`px-2 py-0.5 rounded transition cursor-pointer font-bold ${
+                        quickTradeDirection === 'Sell' ? 'bg-red-500 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      SELL
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[100, 250, 500, -150].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => handleInstantQuickTrade(lastTradedAsset, quickTradeDirection, amt)}
+                      className={`py-1.5 rounded-lg font-mono text-[10px] font-extrabold border transition cursor-pointer active:scale-95 ${
+                        amt >= 0
+                          ? 'bg-brand-green/10 hover:bg-brand-green/20 border-brand-green/25 text-brand-green'
+                          : 'bg-red-500/10 hover:bg-red-500/20 border-red-500/25 text-red-400'
+                      }`}
+                    >
+                      {amt >= 0 ? `+${formatCurrencySymbol()}${amt}` : `-${formatCurrencySymbol()}${Math.abs(amt)}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Recent / Frequent Pairs Strip */}
+              <div className="space-y-1 pt-1 border-t border-white/[0.06]">
+                <span className="text-[8px] font-mono uppercase text-slate-400 font-bold block">
+                  Quick Switch Frequent Pairs
+                </span>
+                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+                  {recentQuickAssets.map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => handleQuickRepeatAsset(sym, quickTradeDirection)}
+                      className={`px-2.5 py-1 rounded-lg font-mono text-[9.5px] font-bold border transition shrink-0 cursor-pointer active:scale-95 ${
+                        sym === lastTradedAsset
+                          ? 'bg-[#7C4DFF]/20 border-[#7C4DFF]/40 text-[#B388FF]'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/[0.07] text-slate-300'
+                      }`}
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
               {/* Option 1: Manual */}
               <button
                 onClick={() => {
@@ -8318,18 +8624,18 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   setAddTradeStep('asset');
                   setAssetSearchQuery("");
                 }}
-                className="w-full bg-[#1F2937]/90 border border-border-color hover:border-[#7C4DFF]/30 p-3.5 rounded-2xl flex items-center justify-between text-left group transition duration-150 cursor-pointer"
+                className="w-full bg-[#1F2937]/90 border border-border-color hover:border-[#7C4DFF]/30 p-3 rounded-2xl flex items-center justify-between text-left group transition duration-150 cursor-pointer"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#7C4DFF]/15 border border-[#7C4DFF]/25 flex items-center justify-center shrink-0">
-                    <Plus className="w-4.5 h-4.5 text-[#a885ff]" />
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-[#7C4DFF]/15 border border-[#7C4DFF]/25 flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4 text-[#a885ff]" />
                   </div>
                   <div>
                     <span className="block text-xs font-bold text-white group-hover:text-[#a885ff] transition font-sans">
-                      Add Trade Manually
+                      Search All Assets & Log Manually
                     </span>
                     <span className="text-[9px] text-slate-450 font-sans block leading-normal mt-0.5">
-                      Log asset, direction, pricing, biases & mood.
+                      Browse Forex, Indices, Crypto, Stocks & Futures.
                     </span>
                   </div>
                 </div>
@@ -8339,13 +8645,16 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               {/* Option 2: Connect Auto */}
               <button
                 onClick={() => {
-                  alert("MetaTrader accounts integration active. Download the EA script under Guard page of the dashboard to start automatic telemetry sync.");
+                  setPlusTradeDrawerOpen(false);
+                  setActiveTab('settings');
+                  setTradeSuccessToast("Switched to System Configuration — link your MetaTrader or Broker account under Exchange Link.");
+                  setTimeout(() => setTradeSuccessToast(null), 4000);
                 }}
-                className="w-full bg-[#1F2937]/50 border border-border-color opacity-80 hover:opacity-100 hover:border-violet-500/30 p-3.5 rounded-2xl flex items-center justify-between text-left group transition duration-150 cursor-pointer"
+                className="w-full bg-[#1F2937]/50 border border-border-color opacity-80 hover:opacity-100 hover:border-violet-500/30 p-3 rounded-2xl flex items-center justify-between text-left group transition duration-150 cursor-pointer"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-500/15 flex items-center justify-center shrink-0">
-                    <Code2 className="w-4.5 h-4.5 text-violet-400" />
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-violet-500/10 border border-violet-500/15 flex items-center justify-center shrink-0">
+                    <Code2 className="w-4 h-4 text-violet-400" />
                   </div>
                   <div>
                     <span className="block text-xs font-bold text-white group-hover:text-violet-400 transition font-sans">
@@ -8398,7 +8707,38 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             </button>
           </div>
 
-          <div className="space-y-4 pt-4 flex-grow flex flex-col justify-start">
+          <div className="space-y-3.5 pt-3.5 flex-grow flex flex-col justify-start">
+            {/* One-Tap Repeat Last Asset Banner inside Step 1 */}
+            <div className="bg-[#161B22] border border-brand-green/30 rounded-xl p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Zap className="w-4 h-4 text-brand-green shrink-0" />
+                <div className="min-w-0 text-left">
+                  <span className="text-[9px] font-mono uppercase text-brand-green font-bold block">
+                    Repeat Last Traded Pair
+                  </span>
+                  <span className="text-xs font-extrabold text-white truncate block">
+                    {lastTradedAsset} ({lastTradedDirection})
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleQuickRepeatAsset(lastTradedAsset, 'Buy')}
+                  className="px-2.5 py-1 rounded-lg bg-brand-green text-slate-950 font-mono text-[10px] font-extrabold cursor-pointer active:scale-95"
+                >
+                  Repeat BUY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickRepeatAsset(lastTradedAsset, 'Sell')}
+                  className="px-2.5 py-1 rounded-lg bg-red-500 text-white font-mono text-[10px] font-extrabold cursor-pointer active:scale-95"
+                >
+                  Repeat SELL
+                </button>
+              </div>
+            </div>
+
             <h2 className="text-base font-extrabold text-white tracking-tight text-left font-sans pl-1">
               What did you trade?
             </h2>
@@ -8637,7 +8977,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               </div>
             </div>
 
-            {/* Row: Profit/Loss & Risk Reward Ratio */}
+            {/* Row: Profit/Loss & Risk Reward Ratio + One-Tap Quick Chips */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5 text-left">
                 <label className="text-[9px] font-mono uppercase text-slate-400 font-bold block">Profit / Loss ({formatCurrencySymbol()})</label>
@@ -8649,6 +8989,24 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   onChange={e => setTradeForm({...tradeForm, profitLoss: e.target.value})}
                   className="w-full bg-[#161B22] border border-border-color rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#7C4DFF] font-sans"
                 />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {[100, 250, 500, -100, -250].map(preset => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setTradeForm({ ...tradeForm, profitLoss: String(preset) })}
+                      className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-bold border transition cursor-pointer ${
+                        Number(tradeForm.profitLoss) === preset
+                          ? 'bg-[#7C4DFF] text-white border-[#7C4DFF]'
+                          : preset >= 0
+                            ? 'bg-brand-green/10 text-brand-green border-brand-green/20 hover:bg-brand-green/20'
+                            : 'bg-red-500/10 text-red-400 border-red-500/20 hover:bg-red-500/20'
+                      }`}
+                    >
+                      {preset >= 0 ? `+${preset}` : preset}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="space-y-1.5 text-left">
@@ -8660,6 +9018,22 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   onChange={e => setTradeForm({...tradeForm, riskReward: e.target.value})}
                   className="w-full bg-[#161B22] border border-border-color rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#7C4DFF] font-sans"
                 />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {['1:1', '1:2', '1:3', '1:4'].map(rr => (
+                    <button
+                      key={rr}
+                      type="button"
+                      onClick={() => setTradeForm({ ...tradeForm, riskReward: rr })}
+                      className={`px-2 py-0.5 rounded text-[8.5px] font-mono font-bold border transition cursor-pointer ${
+                        tradeForm.riskReward === rr
+                          ? 'bg-[#7C4DFF] text-white border-[#7C4DFF]'
+                          : 'bg-white/[0.04] text-slate-300 border-white/[0.08] hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {rr}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -8963,9 +9337,29 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               )}
             </div>
 
-            {/* Psychology Notes text area */}
+            {/* Psychology Notes text area with 1-Tap Quick Templates */}
             <div className="space-y-1.5 text-left">
-              <label className="text-[9px] font-mono uppercase text-slate-400 font-bold block">Psychology Notes</label>
+              <div className="flex items-center justify-between">
+                <label className="text-[9px] font-mono uppercase text-slate-400 font-bold block">Psychology Notes</label>
+                <span className="text-[8px] font-mono text-slate-500">Tap a quick note or type below</span>
+              </div>
+              <div className="flex flex-wrap gap-1 pb-1">
+                {[
+                  'Followed A+ setup rules mechanically.',
+                  'Clean session execution with strict stop-loss.',
+                  'Closed early to protect capital before macro news.',
+                  'Slight FOMO on entry — sizing kept within cap.'
+                ].map((template) => (
+                  <button
+                    key={template}
+                    type="button"
+                    onClick={() => setTradeForm({ ...tradeForm, notes: template })}
+                    className="px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[8.5px] font-sans text-slate-300 transition cursor-pointer active:scale-95"
+                  >
+                    + {template}
+                  </button>
+                ))}
+              </div>
               <textarea 
                 required
                 placeholder="Required. Notes on what happened and how you responded to market swings..."

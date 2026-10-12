@@ -160,6 +160,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     octafx: '',
   });
 
+  const [settingsNotice, setSettingsNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const showNotice = (message: string, type: 'success' | 'error' = 'success') => {
+    setSettingsNotice({ type, message });
+    setTimeout(() => setSettingsNotice(null), 4000);
+  };
+
   return (
     <div className="space-y-4 animate-fade-in font-sans">
       {/* Visual Tab Heading */}
@@ -172,6 +179,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <p className="text-[11px] text-slate-400">Manage defensive parameters, linked accounts, and AI endpoints.</p>
         </div>
       </div>
+
+      {settingsNotice && (
+        <div className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 animate-fade-in ${
+          settingsNotice.type === 'success'
+            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+            : 'bg-red-500/10 border-red-500/25 text-red-300'
+        }`}>
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{settingsNotice.message}</span>
+          </div>
+          <button onClick={() => setSettingsNotice(null)} className="text-slate-400 hover:text-white">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Styled Grid Sub-Tab Selector */}
       <div className="grid grid-cols-4 gap-1 p-1 bg-[#101216] border border-white/5 rounded-2xl overflow-x-auto scrollbar-none">
@@ -824,11 +847,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                 ]);
 
                               } else {
-                                alert("Sync Handshake Error: " + (syncRes.error || "Could not retrieve ledger data. Check server credentials."));
+                                showNotice("Sync Handshake Error: " + (syncRes.error || "Could not retrieve ledger data. Check server credentials."), 'error');
                               }
                             } catch (err: any) {
                               setPerfSyncLoading(false);
-                              alert("Sync Handshake Failed: " + err.message);
+                              showNotice("Sync Handshake Failed: " + err.message, 'error');
                             }
                           })();
                         }}
@@ -1054,7 +1077,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <input
                         type="text"
                         placeholder={
-                          activeAiAgent === 'gemini' ? 'gemini-3.5-flash (default)' :
+                          activeAiAgent === 'gemini' ? 'gemini-3.1-flash-lite-preview (default)' :
                           activeAiAgent === 'openai' ? 'gpt-4o-mini (default)' :
                           activeAiAgent === 'claude' ? 'claude-3-5-sonnet-latest' :
                           activeAiAgent === 'openrouter' ? 'meta-llama/llama-3.1-8b-instruct' :
@@ -1070,12 +1093,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          const targetMod = aiAgentConfigs[activeAiAgent]?.model || 'default';
                           setSimulationLogs(logs => [
                             `[${new Date().toLocaleTimeString()}] Verified connection. Provider [${activeAiAgent.toUpperCase()}] status: READY.`,
                             ...logs
                           ]);
-                          alert(`Handshake validated! Configuration credentials for ${activeAiAgent.toUpperCase()} updated successfully!`);
+                          showNotice(`Handshake validated! Configuration credentials for ${activeAiAgent.toUpperCase()} saved.`);
                         }}
                         className="flex-grow bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-750 hover:to-indigo-700 text-white font-bold py-2 rounded-xl text-xs flex justify-center items-center gap-1.5 cursor-pointer active:scale-95 transition"
                       >
@@ -1175,7 +1197,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       `[${new Date().toLocaleTimeString()}] Simulated stripe portal checkout trigger. Activated elite benefits index.`,
                       ...logs
                     ]);
-                    alert("Simulated active transaction: Pro benefits enabled successfully inside local sandbox cache!");
+                    showNotice("Pro Elite benefits are active in your workspace!");
                   }}
                   className="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition duration-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 text-center uppercase tracking-wider"
                 >

@@ -14,24 +14,31 @@ export function getApiUrl(path: string): string {
 
   // 1. Check for Capacitor native or local WebView environment
   const isCapacitor = 
-    window.location.href.startsWith('capacitor://') ||
-    window.location.href.startsWith('file:') ||
-    (window.location.href.includes('localhost') && !window.location.port); // Standard mobile emulation
+    typeof window !== 'undefined' &&
+    (window.location.href.startsWith('capacitor://') ||
+     window.location.href.startsWith('file:') ||
+     (window.location.href.includes('localhost') && !window.location.port));
 
-  if (isCapacitor) {
-    // 2. Identify production endpoint.
-    // Automatically falls back to the live Cloud Run URL if VITE_API_BASE_URL is not manually set.
-    const metaEnv = (import.meta as any).env || {};
-    const baseUrl =
-      metaEnv.VITE_API_BASE_URL ||
-      metaEnv.VITE_APP_URL ||
-      'https://ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app';
+  // 2. Identify if running on external deployment (such as *.vercel.app, *.pages.dev, etc.)
+  // If hosted on Vercel as a static Vite SPA, relative /api/* requests return 404 or index.html unless directed to the Cloud Run backend.
+  const isExternalHost =
+    typeof window !== 'undefined' &&
+    !window.location.hostname.includes('run.app') &&
+    !window.location.hostname.includes('localhost') &&
+    !window.location.hostname.includes('127.0.0.1');
 
-    // Trim trailing slash on baseUrl
+  const metaEnv = (import.meta as any).env || {};
+  const configuredBackend = metaEnv.VITE_API_BASE_URL || metaEnv.VITE_APP_URL;
+
+  // Cloud Run production backend default
+  const defaultCloudRunUrl = 'https://ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app';
+
+  if (isCapacitor || isExternalHost || configuredBackend) {
+    const baseUrl = configuredBackend || defaultCloudRunUrl;
     const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
     return `${normalizedBase}${cleanPath}`;
   }
 
-  // Under normal web running inside standard browser, use relative paths directly
+  // Under sandbox / local server running on Cloud Run or localhost:3000, use relative paths directly
   return cleanPath;
 }
