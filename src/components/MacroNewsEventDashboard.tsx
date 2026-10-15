@@ -17,7 +17,10 @@ import {
   Target,
   BarChart3,
   BookOpen,
-  Compass
+  Compass,
+  X,
+  Filter,
+  CalendarDays
 } from 'lucide-react';
 import {
   INITIAL_MACRO_EVENTS,
@@ -29,6 +32,80 @@ import {
 } from '../data/macroProtocolData';
 import { MacroProtocolWorkbench } from './macro/MacroProtocolWorkbench';
 import { getApiUrl } from '../lib/api';
+import { getInitialSynthesizedLiveFeed } from '../lib/fallbacks';
+import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
+import { SessionCheatSheetModal } from './SessionCheatSheetModal';
+
+function getTodayDateStr(): string {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function parseDateStrToMidnight(dateStr: string): Date | null {
+  if (!dateStr) return null;
+  const parts = dateStr.slice(0, 10).split('-');
+  if (parts.length === 3) {
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10) - 1;
+    const d = parseInt(parts[2], 10);
+    const dt = new Date(y, m, d);
+    return isNaN(dt.getTime()) ? null : dt;
+  }
+  const dt = new Date(dateStr);
+  return isNaN(dt.getTime()) ? null : dt;
+}
+
+function isDateInCurrentWeek(dateStr: string): boolean {
+  const targetDate = parseDateStrToMidnight(dateStr);
+  if (!targetDate) return false;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  const dayOfWeek = today.getDay();
+  const diffToMonday = (dayOfWeek + 6) % 7;
+  const monday = new Date(today);
+  monday.setDate(today.getDate() - diffToMonday);
+  monday.setHours(0, 0, 0, 0);
+
+  const sunday = new Date(monday);
+  sunday.setDate(monday.getDate() + 6);
+  sunday.setHours(23, 59, 59, 999);
+
+  return targetDate >= monday && targetDate <= sunday;
+}
+
+function isDateInNextWeek(dateStr: string): boolean {
+  const targetDate = parseDateStrToMidnight(dateStr);
+  if (!targetDate) return false;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  const dayOfWeek = today.getDay();
+  const diffToMonday = (dayOfWeek + 6) % 7;
+  const nextMonday = new Date(today);
+  nextMonday.setDate(today.getDate() - diffToMonday + 7);
+  nextMonday.setHours(0, 0, 0, 0);
+
+  const nextSunday = new Date(nextMonday);
+  nextSunday.setDate(nextMonday.getDate() + 6);
+  nextSunday.setHours(23, 59, 59, 999);
+
+  return targetDate >= nextMonday && targetDate <= nextSunday;
+}
+
+function formatDateDisplay(dateStr: string): string {
+  if (!dateStr) return '';
+  const dt = parseDateStrToMidnight(dateStr);
+  if (!dt) return dateStr;
+  return dt.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric'
+  });
+}
 
 interface MacroNewsEventDashboardProps {
   onLogMacroTrade: (payload: {
@@ -108,7 +185,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         interpretationNote: string;
       }>;
     }>
-  >([]);
+  >(() => getInitialSynthesizedLiveFeed());
 
   // Live Web Search Grounding Sync state
   const [isWebSyncing, setIsWebSyncing] = useState<boolean>(false);
@@ -118,7 +195,24 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   // Calendar filtering states
   const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'RELEASED' | 'UPCOMING' | 'CRITICAL'>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [themeFilter, setThemeFilter] = useState<'ALL' | 'INFLATION' | 'LABOR' | 'GROWTH'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [datePreset, setDatePreset] = useState<'ALL' | 'TODAY' | 'THIS_WEEK' | 'NEXT_WEEK' | 'CUSTOM'>('ALL');
+  const [customDate, setCustomDate] = useState<string>('');
+
+  // Simple vs Pro View Mode & Playbook states
+  const [isSimpleMode, setIsSimpleMode] = useState<boolean>(() => {
+    return localStorage.getItem('trademind_view_mode') !== 'pro';
+  });
+  const [isCheatSheetOpen, setIsCheatSheetOpen] = useState<boolean>(false);
+
+  const toggleViewMode = () => {
+    setIsSimpleMode((prev) => {
+      const next = !prev;
+      localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
+      return next;
+    });
+  };
 
   // What-If Live Release Simulator override
   const [simulatedActual, setSimulatedActual] = useState<number | null>(null);
@@ -198,6 +292,8 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         : getApiUrl('/api/macro-terminal-feed');
       const res = await fetch(url);
       if (!res.ok) return;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return;
       const data = await res.json();
       if (data && data.success && data.crossMarketQuotes) {
         const q = data.crossMarketQuotes;
@@ -498,27 +594,37 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
 
   const handleGenerateDeskBrief = async () => {
     try {
-      setIsGeneratingBrief(true);
-      const res = await fetch(getApiUrl('/api/macro-event-analyze'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventTitle: selectedEvent.title,
-          actual: analysis.effectiveActual,
-          forecast: selectedEvent.forecast,
-          previous: selectedEvent.previous,
-          unit: selectedEvent.unit,
-          underlyingSignal: analysis.underlyingSignal,
-          fedBias: analysis.fedBias,
-          totalScore: analysis.totalScore,
-          assetBiases: analysis.assetBiases,
-          componentDriver: analysis.componentSurpriseDriver
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.brief) setDeskBrief(data.brief);
+      let brief = '';
+      try {
+        const res = await fetch(getApiUrl('/api/macro-event-analyze'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventTitle: selectedEvent.title,
+            actual: analysis.effectiveActual,
+            forecast: selectedEvent.forecast,
+            previous: selectedEvent.previous,
+            unit: selectedEvent.unit,
+            underlyingSignal: analysis.underlyingSignal,
+            fedBias: analysis.fedBias,
+            totalScore: analysis.totalScore,
+            assetBiases: analysis.assetBiases,
+            componentDriver: analysis.componentSurpriseDriver
+          })
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = await res.json();
+          if (data.brief) brief = data.brief;
+        }
+      } catch {
+        // Fall back to local desk brief synthesis
       }
+
+      if (!brief) {
+        brief = `Institutional Macro Desk Brief: ${selectedEvent.title}\n\n• Core Print: Actual ${analysis.effectiveActual ?? 'Pending'}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit} consensus (prior: ${selectedEvent.previous}${selectedEvent.unit}).\n• Macro Signal: ${analysis.underlyingSignal} with net Macro Score of ${analysis.totalScore > 0 ? '+' : ''}${analysis.totalScore}/100.\n• Policy Implication: Fed bias rated ${analysis.fedBias}. ${analysis.componentSurpriseDriver ? `Key component driver: ${analysis.componentSurpriseDriver}.` : ''}\n• Cross-Asset Playbook: ${analysis.assetBiases.map(b => `${b.asset} (${b.bias})`).join(' · ')}. Execution posture: Align risk exposure with current regime volatility parameters.`;
+      }
+      setDeskBrief(brief);
     } catch {
       // Fallback handled
     } finally {
@@ -527,11 +633,25 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   };
 
   const filteredEvents = useMemo(() => {
+    const todayStr = getTodayDateStr();
     return events.filter((ev) => {
       if (calendarFilter === 'RELEASED' && ev.status !== 'RELEASED') return false;
       if (calendarFilter === 'UPCOMING' && ev.status !== 'UPCOMING') return false;
       if (calendarFilter === 'CRITICAL' && ev.importance !== 'Critical') return false;
       if (categoryFilter !== 'ALL' && ev.category !== categoryFilter) return false;
+
+      // Thematic Grouping Filter
+      if (themeFilter === 'INFLATION') {
+        const isInflation = ev.category === 'Inflation' || ev.code === 'CPI' || ev.code === 'PCE' || ev.code === 'PPI' || ev.code === 'FOMC';
+        if (!isInflation) return false;
+      } else if (themeFilter === 'LABOR') {
+        const isLabor = ev.category === 'Employment' || ev.code === 'NFP' || ev.code === 'ADP' || ev.code === 'CLAIMS' || ev.code === 'JOLTS';
+        if (!isLabor) return false;
+      } else if (themeFilter === 'GROWTH') {
+        const isGrowth = ev.category === 'Economic Growth' || ev.category === 'Consumer Activity' || ev.category === 'Manufacturing' || ev.code === 'GDP' || ev.code === 'RETAIL' || ev.code === 'ISM_MFG' || ev.code === 'ISM_SVC' || ev.code === 'MICHIGAN';
+        if (!isGrowth) return false;
+      }
+
       if (
         searchQuery.trim() &&
         !ev.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
@@ -540,9 +660,83 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
       ) {
         return false;
       }
+
+      // Date Filtering
+      const evDate = (ev.date || '').slice(0, 10);
+      if (customDate) {
+        if (evDate !== customDate) return false;
+      } else if (datePreset === 'TODAY') {
+        if (evDate !== todayStr) return false;
+      } else if (datePreset === 'THIS_WEEK') {
+        if (!isDateInCurrentWeek(evDate)) return false;
+      } else if (datePreset === 'NEXT_WEEK') {
+        if (!isDateInNextWeek(evDate)) return false;
+      }
+
       return true;
     });
-  }, [events, calendarFilter, categoryFilter, searchQuery]);
+  }, [events, calendarFilter, categoryFilter, themeFilter, searchQuery, datePreset, customDate]);
+
+  const filteredLiveWeeklyFeed = useMemo(() => {
+    const todayStr = getTodayDateStr();
+    return liveWeeklyFeed.filter((item) => {
+      if (calendarFilter === 'RELEASED' && item.status !== 'RELEASED') return false;
+      if (calendarFilter === 'UPCOMING' && item.status !== 'UPCOMING') return false;
+      if (calendarFilter === 'CRITICAL' && item.impact !== 'CRITICAL') return false;
+
+      // Thematic Grouping Filter
+      const titleLower = (item.title || '').toLowerCase();
+      if (themeFilter === 'INFLATION') {
+        if (!titleLower.includes('cpi') && !titleLower.includes('pce') && !titleLower.includes('inflation') && !titleLower.includes('ppi') && !titleLower.includes('fomc') && !titleLower.includes('fed')) return false;
+      } else if (themeFilter === 'LABOR') {
+        if (!titleLower.includes('payroll') && !titleLower.includes('unemployment') && !titleLower.includes('claims') && !titleLower.includes('job') && !titleLower.includes('adp') && !titleLower.includes('wage')) return false;
+      } else if (themeFilter === 'GROWTH') {
+        if (!titleLower.includes('gdp') && !titleLower.includes('retail') && !titleLower.includes('pmi') && !titleLower.includes('ism') && !titleLower.includes('michigan') && !titleLower.includes('sales')) return false;
+      }
+
+      if (
+        searchQuery.trim() &&
+        !item.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
+        !(item.sourceAgency || '').toLowerCase().includes(searchQuery.toLowerCase())
+      ) {
+        return false;
+      }
+
+      // Date Filtering
+      const itemDate = (item.releaseDate || (item.dateIso ? item.dateIso.slice(0, 10) : '')).slice(0, 10);
+      if (customDate) {
+        if (itemDate !== customDate) return false;
+      } else if (datePreset === 'TODAY') {
+        if (itemDate !== todayStr) return false;
+      } else if (datePreset === 'THIS_WEEK') {
+        if (!isDateInCurrentWeek(itemDate)) return false;
+      } else if (datePreset === 'NEXT_WEEK') {
+        if (!isDateInNextWeek(itemDate)) return false;
+      }
+
+      return true;
+    });
+  }, [liveWeeklyFeed, calendarFilter, themeFilter, searchQuery, datePreset, customDate]);
+
+  const availableDates = useMemo(() => {
+    const datesMap = new Map<string, number>();
+    if (calendarViewMode === 'CORE_19_PHASE') {
+      events.forEach((e) => {
+        const d = (e.date || '').slice(0, 10);
+        if (d) datesMap.set(d, (datesMap.get(d) || 0) + 1);
+      });
+    } else {
+      liveWeeklyFeed.forEach((item) => {
+        const d = (item.releaseDate || (item.dateIso ? item.dateIso.slice(0, 10) : '')).slice(0, 10);
+        if (d) datesMap.set(d, (datesMap.get(d) || 0) + 1);
+      });
+    }
+    return Array.from(datesMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, count]) => ({ date, count, label: formatDateDisplay(date) }));
+  }, [calendarViewMode, events, liveWeeklyFeed]);
+
+  const displayedCount = calendarViewMode === 'CORE_19_PHASE' ? filteredEvents.length : filteredLiveWeeklyFeed.length;
 
   const activeRegimeInfo = MACRO_REGIMES[analysis.impliedRegime] || MACRO_REGIMES.GOLDILOCKS;
 
@@ -748,8 +942,158 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         /* 4. DEFAULT VIEW: ECONOMIC CALENDAR + AUTOMATIC SNAPSHOT BREAKDOWN   */
         /* =================================================================== */
         <div className="space-y-4">
-          {/* SECTION A: INTERACTIVE MAJOR NEWS EVENT CALENDAR */}
-          <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
+          {/* ⚡ TODAY'S HIGH-CONVICTION TRADE IDEA AT A GLANCE */}
+          <TradeIdeaGlanceCard
+            isSimpleMode={isSimpleMode}
+            onToggleMode={toggleViewMode}
+            onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
+            onLogTrade={(setup) => {
+              if (onLogMacroTrade) {
+                onLogMacroTrade({
+                  eventId: selectedEvent.id,
+                  eventTitle: setup.asset,
+                  direction: setup.direction,
+                  macroScore: analysis.totalScore,
+                  rationale: setup.notes
+                });
+              }
+            }}
+            onSwitchToPro={() => {
+              if (isSimpleMode) toggleViewMode();
+            }}
+          />
+
+          {/* PROGRESSIVE DISCLOSURE: Simple View vs. Pro Terminal */}
+          {isSimpleMode ? (
+            <div className="space-y-4 animate-fade-in font-sans">
+              {/* Top 3 High-Impact Upcoming Catalysts */}
+              <div className="bg-[#0E131F] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-md">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 text-amber-400" />
+                        High-Impact Catalysts
+                      </span>
+                      <span className="text-xs text-slate-400 font-medium">Top Imminent Releases</span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-white tracking-tight mt-1">
+                      Upcoming Market Moving Releases
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsCheatSheetOpen(true)}
+                      className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-semibold text-sky-300 transition cursor-pointer flex items-center gap-1.5"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Cheat Sheet Playbook</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {events.slice(0, 3).map((ev) => {
+                    const isSelected = selectedEvent.id === ev.id;
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`p-3.5 rounded-xl border transition flex flex-col justify-between space-y-3 ${
+                          isSelected
+                            ? 'bg-white/[0.06] border-[#7C4DFF]/60 shadow-[0_0_15px_rgba(124,77,255,0.15)]'
+                            : 'bg-black/40 border-white/10 hover:border-white/20'
+                        }`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[9px] font-mono font-extrabold uppercase px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/25">
+                              {ev.importance} Impact
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400 font-semibold">
+                              {ev.releaseTime}
+                            </span>
+                          </div>
+
+                          <h4 className="text-xs font-bold text-white line-clamp-1">
+                            {ev.shortName || ev.title}
+                          </h4>
+
+                          <div className="grid grid-cols-2 gap-2 text-[10px] font-mono pt-1">
+                            <div className="bg-white/[0.03] p-1.5 rounded border border-white/5">
+                              <span className="text-slate-400 block text-[8.5px]">Forecast</span>
+                              <span className="text-white font-bold">{ev.forecast} {ev.unit}</span>
+                            </div>
+                            <div className="bg-white/[0.03] p-1.5 rounded border border-white/5">
+                              <span className="text-slate-400 block text-[8.5px]">Previous</span>
+                              <span className="text-slate-300 font-bold">{ev.previous} {ev.unit}</span>
+                            </div>
+                          </div>
+
+                          <p className="text-[10px] text-slate-300 leading-snug font-sans pt-1">
+                            {ev.higherIsHawkish 
+                              ? 'Beat = Hawkish USD boost, tech multiple contraction.'
+                              : 'Miss = Lower yields, duration expansion for tech equities.'}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedEventId(ev.id);
+                            toggleViewMode();
+                          }}
+                          className="w-full py-1.5 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-slate-200 hover:text-white transition flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <span>Inspect 19-Phase Breakdown →</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Pro Mode Invitation Banner */}
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#12151C] to-[#0A0C10] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono text-[#B388FF] font-extrabold uppercase bg-[#7C4DFF]/20 px-2 py-0.5 rounded border border-[#7C4DFF]/30">
+                      ⚡ Simple Macro View
+                    </span>
+                    <span className="text-xs text-slate-300 font-bold">
+                      Directional Ideas & Imminent Catalysts
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-snug font-sans">
+                    Raw 19-phase releases, econometric regression matrices, What-If simulator, and AI desk brief generation are available in Pro Terminal.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsCheatSheetOpen(true)}
+                    className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-slate-200 transition cursor-pointer"
+                  >
+                    📖 Cheat Sheet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleViewMode}
+                    className="px-3.5 py-2 rounded-xl bg-[#7C4DFF] hover:bg-[#6c3ce8] text-xs font-bold text-white transition cursor-pointer flex items-center gap-1.5 shadow-sm active:scale-95 whitespace-nowrap"
+                  >
+                    <span>🔬 Switch to Pro Terminal</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* PRO MODE SUITE: Sections A, B, and C */
+            <>
+              {/* SECTION A: INTERACTIVE MAJOR NEWS EVENT CALENDAR */}
+              <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/10 pb-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-400">
@@ -827,7 +1171,133 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
               </div>
             </div>
 
-            {/* Live Weekly USD Economic Feed Quick Strip (when in Core 19-Phase view) */}
+            {/* SUB-FILTER BAR: Date Filter Controls & Quick Presets */}
+            <div className="bg-black/30 border border-white/10 rounded-xl p-2.5 sm:p-3 space-y-2">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                {/* Left side: Date icon & presets */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                    <Calendar className="w-3.5 h-3.5 text-[#B388FF]" />
+                    <span>Filter by Date:</span>
+                  </div>
+
+                  {/* Preset Pills */}
+                  <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10 w-full sm:w-auto">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Dates' },
+                        { id: 'TODAY', label: 'Today' },
+                        { id: 'THIS_WEEK', label: 'This Week' },
+                        { id: 'NEXT_WEEK', label: 'Next Week' }
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setDatePreset(preset.id);
+                          setCustomDate('');
+                        }}
+                        className={`px-2 sm:px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer whitespace-nowrap text-center ${
+                          datePreset === preset.id && !customDate
+                            ? 'bg-[#7C4DFF] text-white shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Native Date Input Picker with Calendar Dialog */}
+                  <div className="relative inline-flex items-center w-full sm:w-auto">
+                    <input
+                      type="date"
+                      value={customDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomDate(val);
+                        if (val) setDatePreset('CUSTOM');
+                        else setDatePreset('ALL');
+                      }}
+                      title="Filter calendar by specific date"
+                      className="w-full sm:w-auto bg-black/50 border border-white/10 rounded-lg px-2.5 py-1 text-xs font-mono text-white focus:outline-none focus:border-[#7C4DFF] cursor-pointer"
+                    />
+                    {customDate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomDate('');
+                          setDatePreset('ALL');
+                        }}
+                        title="Clear custom date filter"
+                        className="ml-1 p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick Select from Available Event Dates */}
+                  {availableDates.length > 0 && (
+                    <select
+                      value={customDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomDate(val);
+                        if (val) setDatePreset('CUSTOM');
+                        else setDatePreset('ALL');
+                      }}
+                      className="w-full sm:w-auto bg-black/50 border border-white/10 rounded-lg px-2.5 py-1 text-xs font-mono text-slate-300 focus:outline-none focus:border-[#7C4DFF] cursor-pointer max-w-full sm:max-w-[210px] truncate"
+                      title="Jump directly to a date with scheduled releases"
+                    >
+                      <option value="">Jump to Event Date ({availableDates.length} days)...</option>
+                      {availableDates.map(({ date, count, label }) => (
+                        <option key={date} value={date}>
+                          {label} ({count} {count === 1 ? 'event' : 'events'})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {/* Right side: Active filter badge & reset */}
+                <div className="flex items-center justify-between md:justify-end gap-2 text-xs pt-1 md:pt-0 border-t md:border-t-0 border-white/5">
+                  {(customDate || datePreset !== 'ALL' || searchQuery || calendarFilter !== 'ALL') ? (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+                        {displayedCount} {displayedCount === 1 ? 'release' : 'releases'}
+                        {customDate
+                          ? ` on ${formatDateDisplay(customDate)}`
+                          : datePreset === 'TODAY'
+                          ? ' today'
+                          : datePreset === 'THIS_WEEK'
+                          ? ' this week'
+                          : datePreset === 'NEXT_WEEK'
+                          ? ' next week'
+                          : ''}
+                      </span>
+                      {(customDate || datePreset !== 'ALL') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomDate('');
+                            setDatePreset('ALL');
+                          }}
+                          className="text-[#B388FF] hover:text-white underline cursor-pointer text-[11px] font-medium"
+                        >
+                          Clear Date
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      Showing all scheduled dates
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
             {calendarViewMode === 'CORE_19_PHASE' && liveWeeklyFeed.length > 0 && (
               <div className="bg-black/30 border border-white/10 rounded-lg p-2.5 space-y-2">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]">
@@ -883,25 +1353,54 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
             )}
 
             {/* High-Density Calendar (Responsive Mobile Cards + Desktop Table) */}
-            {calendarViewMode === 'FULL_LIVE_FEED' && liveWeeklyFeed.length > 0 ? (
-              <>
-                {/* Mobile Card List (< md) */}
-                <div className="md:hidden space-y-2 max-h-[420px] overflow-y-auto pr-0.5">
-                  {liveWeeklyFeed
-                    .filter((item) => {
-                      if (calendarFilter === 'RELEASED' && item.status !== 'RELEASED') return false;
-                      if (calendarFilter === 'UPCOMING' && item.status !== 'UPCOMING') return false;
-                      if (calendarFilter === 'CRITICAL' && item.impact !== 'CRITICAL') return false;
-                      if (
-                        searchQuery.trim() &&
-                        !item.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
-                        !(item.sourceAgency || '').toLowerCase().includes(searchQuery.toLowerCase())
-                      ) {
-                        return false;
-                      }
-                      return true;
-                    })
-                    .map((item, idx) => {
+            {calendarViewMode === 'FULL_LIVE_FEED' ? (
+              liveWeeklyFeed.length === 0 ? (
+                <div className="py-10 px-4 text-center rounded-xl bg-black/25 border border-white/5 space-y-2.5">
+                  <RefreshCw className="w-6 h-6 text-[#B388FF] mx-auto animate-spin" />
+                  <div className="text-xs sm:text-sm font-semibold text-white">
+                    Syncing Live U.S. Economic Calendar Feed...
+                  </div>
+                  <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
+                    Connecting to official Bureau of Labor Statistics, BEA, Fed & ISM releases.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleResetToOfficialFeed}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition cursor-pointer"
+                  >
+                    ↻ Force Refresh Feed
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Mobile Card List (< md) */}
+                  <div className="md:hidden space-y-2 max-h-[420px] overflow-y-auto pr-0.5">
+                    {filteredLiveWeeklyFeed.length === 0 ? (
+                      <div className="py-8 px-4 text-center rounded-xl bg-black/25 border border-white/5 space-y-2">
+                        <div className="inline-flex p-2.5 rounded-full bg-white/5 text-slate-400">
+                          <Calendar className="w-5 h-5 text-[#B388FF]" />
+                        </div>
+                        <div className="text-xs sm:text-sm font-semibold text-white">
+                          No calendar releases found
+                        </div>
+                        <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
+                          No U.S. economic calendar releases match {customDate ? `date ${formatDateDisplay(customDate)}` : datePreset === 'TODAY' ? "today's date" : datePreset === 'THIS_WEEK' ? 'this week' : datePreset === 'NEXT_WEEK' ? 'next week' : 'your filters'}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomDate('');
+                            setDatePreset('ALL');
+                            setSearchQuery('');
+                            setCalendarFilter('ALL');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#7C4DFF] hover:bg-[#6C3DDF] text-white text-xs font-semibold transition cursor-pointer"
+                        >
+                          Reset All Filters
+                        </button>
+                      </div>
+                    ) : (
+                      filteredLiveWeeklyFeed.map((item, idx) => {
                       const delta =
                         item.actualNum !== null && item.forecastNum !== null
                           ? Number((item.actualNum - item.forecastNum).toFixed(2))
@@ -983,7 +1482,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                           </div>
                         </div>
                       );
-                    })}
+                    }))}
                 </div>
 
                 {/* Desktop Table (md+) */}
@@ -1003,21 +1502,34 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {liveWeeklyFeed
-                        .filter((item) => {
-                          if (calendarFilter === 'RELEASED' && item.status !== 'RELEASED') return false;
-                          if (calendarFilter === 'UPCOMING' && item.status !== 'UPCOMING') return false;
-                          if (calendarFilter === 'CRITICAL' && item.impact !== 'CRITICAL') return false;
-                          if (
-                            searchQuery.trim() &&
-                            !item.title.toLowerCase().includes(searchQuery.toLowerCase()) &&
-                            !(item.sourceAgency || '').toLowerCase().includes(searchQuery.toLowerCase())
-                          ) {
-                            return false;
-                          }
-                          return true;
-                        })
-                        .map((item, idx) => {
+                      {filteredLiveWeeklyFeed.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="py-8 px-4 text-center text-slate-400">
+                            <div className="space-y-2">
+                              <Calendar className="w-6 h-6 text-[#B388FF] mx-auto opacity-70" />
+                              <div className="text-xs font-semibold text-white">
+                                No releases match this date or filter
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                {customDate ? `Selected date: ${formatDateDisplay(customDate)}` : datePreset === 'TODAY' ? "Today's date" : datePreset === 'THIS_WEEK' ? 'This week' : datePreset === 'NEXT_WEEK' ? 'Next week' : 'Current filters'}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomDate('');
+                                  setDatePreset('ALL');
+                                  setSearchQuery('');
+                                  setCalendarFilter('ALL');
+                                }}
+                                className="px-3 py-1 rounded-lg bg-[#7C4DFF] hover:bg-[#6C3DDF] text-white text-xs font-semibold transition cursor-pointer"
+                              >
+                                Show All Releases ({liveWeeklyFeed.length})
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredLiveWeeklyFeed.map((item, idx) => {
                           const delta =
                             item.actualNum !== null && item.forecastNum !== null
                               ? Number((item.actualNum - item.forecastNum).toFixed(2))
@@ -1110,16 +1622,42 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                               </td>
                             </tr>
                           );
-                        })}
+                        }))}
                     </tbody>
                   </table>
                 </div>
               </>
+              )
             ) : (
               <>
                 {/* Mobile Card List for Core 19-Phase Releases (< md) */}
                 <div className="md:hidden space-y-2">
-                  {filteredEvents.map((ev) => {
+                  {filteredEvents.length === 0 ? (
+                    <div className="py-8 px-4 text-center rounded-xl bg-black/25 border border-white/5 space-y-2">
+                      <div className="inline-flex p-2.5 rounded-full bg-white/5 text-slate-400">
+                        <Calendar className="w-5 h-5 text-[#B388FF]" />
+                      </div>
+                      <div className="text-xs sm:text-sm font-semibold text-white">
+                        No Core 19-Phase releases found
+                      </div>
+                      <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
+                        No releases match {customDate ? `date ${formatDateDisplay(customDate)}` : datePreset === 'TODAY' ? "today's date" : datePreset === 'THIS_WEEK' ? 'this week' : datePreset === 'NEXT_WEEK' ? 'next week' : 'your filters'}.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomDate('');
+                          setDatePreset('ALL');
+                          setSearchQuery('');
+                          setCalendarFilter('ALL');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#7C4DFF] hover:bg-[#6C3DDF] text-white text-xs font-semibold transition cursor-pointer"
+                      >
+                        Reset All Filters
+                      </button>
+                    </div>
+                  ) : (
+                    filteredEvents.map((ev) => {
                     const isSelected = ev.id === selectedEvent.id;
                     const evActual = isSelected && simulatedActual !== null ? simulatedActual : ev.actual;
                     const delta = evActual !== null ? Number((evActual - ev.forecast).toFixed(2)) : null;
@@ -1201,7 +1739,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                         </div>
                       </div>
                     );
-                  })}
+                  }))}
                 </div>
 
                 {/* Desktop Table (md+) */}
@@ -1222,7 +1760,34 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {filteredEvents.map((ev) => {
+                      {filteredEvents.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-8 px-4 text-center text-slate-400">
+                            <div className="space-y-2">
+                              <Calendar className="w-6 h-6 text-[#B388FF] mx-auto opacity-70" />
+                              <div className="text-xs font-semibold text-white">
+                                No Core 19-Phase releases match this date or filter
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                {customDate ? `Selected date: ${formatDateDisplay(customDate)}` : datePreset === 'TODAY' ? "Today's date" : datePreset === 'THIS_WEEK' ? 'This week' : datePreset === 'NEXT_WEEK' ? 'Next week' : 'Current filters'}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomDate('');
+                                  setDatePreset('ALL');
+                                  setSearchQuery('');
+                                  setCalendarFilter('ALL');
+                                }}
+                                className="px-3 py-1 rounded-lg bg-[#7C4DFF] hover:bg-[#6C3DDF] text-white text-xs font-semibold transition cursor-pointer"
+                              >
+                                Show All Core Releases ({events.length})
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredEvents.map((ev) => {
                         const isSelected = ev.id === selectedEvent.id;
                         const evActual = isSelected && simulatedActual !== null ? simulatedActual : ev.actual;
                         const delta = evActual !== null ? Number((evActual - ev.forecast).toFixed(2)) : null;
@@ -1321,7 +1886,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                             </td>
                           </tr>
                         );
-                      })}
+                      }))}
                     </tbody>
                   </table>
                 </div>
@@ -1748,6 +2313,8 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
     </div>

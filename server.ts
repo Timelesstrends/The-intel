@@ -1106,7 +1106,10 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
   // Serve Vite Frontend
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);

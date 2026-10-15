@@ -7,6 +7,19 @@
     <meta name="description" content="A premium macro news event terminal, behavioral control, and discipline coaching system for traders." />
     <meta property="og:title" content="The Intel — Macro News Event Terminal & Behavioral Control" />
     <meta property="og:description" content="A premium macro news event terminal, behavioral control, and discipline coaching system for traders." />
+    <script>
+      // Gracefully silence harmless HMR/WebSocket transport errors in preview sandbox environments
+      window.addEventListener('error', function(e) {
+        if (e && e.message && (e.message.includes('WebSocket') || e.message.includes('vite') || e.message.includes('transport'))) {
+          e.stopImmediatePropagation();
+        }
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        if (e && e.reason && String(e.reason).includes('WebSocket')) {
+          e.stopImmediatePropagation();
+        }
+      });
+    </script>
   </head>
   <body>
     <div id="root"></div>

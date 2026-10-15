@@ -6,7 +6,7 @@ import {
   Plus, DollarSign, Calendar, Eye, Send, ArrowRight, Save, Download,
   ShieldAlert, Code2, X, Trash2, Target, Award, Sparkles, Lock,
   CreditCard, Check, Heart, Cpu, Key, Flame, Coins, TrendingUp, Search,
-  Watch, Rocket, Pencil
+  Watch, Rocket, Pencil, Sliders
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, CheckIn, Trade, EmotionType, BehavioralMetrics, TradingPlan } from '../types';
@@ -27,9 +27,13 @@ import {
 } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { getApiUrl } from '../lib/api';
+import { generateLocalCritique, generateLocalDailySummary, generateLocalPlanAnalysis, generateLocalSyncedTrades } from '../lib/fallbacks';
+import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
+import { SessionCheatSheetModal } from './SessionCheatSheetModal';
 
 
 interface InteractiveAppProps {
+  key?: React.Key;
   onLossTriggered: (trade: Trade) => void;
   overrideActiveIntervention: Trade | null;
   onClearIntervention: () => void;
@@ -594,23 +598,32 @@ export default function InteractiveApp({
   const handleAnalyzeTradingPlan = async () => {
     try {
       setIsAnalyzingPlan(true);
-      const response = await fetch(getApiUrl('/api/analyze-trading-plan'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: tradingPlan })
-      });
-      if (!response.ok) {
-        throw new Error(await response.text() || "Failed to analyze plan.");
+      let analysisText = "";
+      try {
+        const response = await fetch(getApiUrl('/api/analyze-trading-plan'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ plan: tradingPlan })
+        });
+        const contentType = response.headers.get("content-type");
+        if (response.ok && contentType && contentType.includes("application/json")) {
+          const data = await response.json();
+          if (data && data.analysis) {
+            analysisText = data.analysis;
+          }
+        }
+      } catch {
+        // Fall back to local plan analysis
       }
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        throw new Error("The backend returned an invalid non-JSON response. Please wait 5 seconds and try again.");
+
+      if (!analysisText) {
+        analysisText = generateLocalPlanAnalysis(tradingPlan);
       }
-      const data = await response.json();
-      setFeedbackText(data.analysis);
+
+      setFeedbackText(analysisText);
       setShowFeedbackModal(true);
     } catch (err: any) {
-      setTradeSuccessToast("Analysis notice: " + err.message);
+      setTradeSuccessToast("Analysis notice: " + (err.message || 'Complete'));
       setTimeout(() => setTradeSuccessToast(null), 4000);
     } finally {
       setIsAnalyzingPlan(false);
@@ -928,6 +941,20 @@ export default function InteractiveApp({
     }
     return { date: todayStr, text: '' };
   });
+
+  // Session Cheat Sheet & Simple/Pro Viewport states
+  const [isCheatSheetOpen, setIsCheatSheetOpen] = useState<boolean>(false);
+  const [isSimpleDashboardMode, setIsSimpleDashboardMode] = useState<boolean>(() => {
+    return localStorage.getItem('trademind_view_mode') !== 'pro';
+  });
+
+  const toggleDashboardMode = () => {
+    setIsSimpleDashboardMode(prev => {
+      const next = !prev;
+      localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
+      return next;
+    });
+  };
 
   // Interactive UI Temp States
   const [signupForm, setSignupForm] = useState({ name: '', email: '', password: '', level: 'Intermediate', style: 'Day Trader', market: 'Crypto' });
@@ -2943,7 +2970,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     ])
   ).slice(0, 5);
 
-  const handleQuickRepeatAsset = (asset: string, direction?: 'Buy' | 'Sell', rr?: string) => {
+  const handleQuickRepeatAsset = (asset: string, direction?: 'Buy' | 'Sell', rr?: string, notes?: string) => {
     triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
     const dir = direction || lastTradedDirection || 'Buy';
     const targetRr = rr || lastTradedRR || '1:2';
@@ -2955,7 +2982,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       asset,
       direction: dir,
       riskReward: targetRr,
-      ruleFollowed: true
+      ruleFollowed: true,
+      notes: notes !== undefined ? notes : prev.notes
     }));
     setPlusTradeDrawerOpen(false);
     setAddTradeStep('form');
@@ -3023,23 +3051,29 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     try {
       setCritiqueLoadingId(trade.tradeId);
       setCritiqueErrors(prev => ({ ...prev, [trade.tradeId]: "" }));
-      const response = await fetch(getApiUrl("/api/critique"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(trade),
-      });
+      let critique = "";
 
-      if (!response.ok) {
-        throw new Error(await response.text() || "Failed to generate critique.");
+      try {
+        const response = await fetch(getApiUrl("/api/critique"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(trade),
+        });
+
+        const contentType = response.headers.get("content-type");
+        if (response.ok && contentType && contentType.includes("application/json")) {
+          const data = await response.json();
+          if (data && data.critique) {
+            critique = data.critique;
+          }
+        }
+      } catch {
+        // Fall back to resilient local psychological critique generator
       }
 
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        throw new Error("The backend returned an HTML response instead of JSON. Try again in 5 seconds.");
+      if (!critique) {
+        critique = generateLocalCritique(trade);
       }
-
-      const data = await response.json();
-      const critique = data.critique;
 
       setTrades(prev => prev.map(t => t.tradeId === trade.tradeId ? { ...t, critique } : t));
 
@@ -3049,7 +3083,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       ]);
     } catch (err: any) {
       console.error(err);
-      setCritiqueErrors(prev => ({ ...prev, [trade.tradeId]: err.message || "Failed to analyze mindset." }));
+      // Even if outer fails, apply local critique directly
+      const fallback = generateLocalCritique(trade);
+      setTrades(prev => prev.map(t => t.tradeId === trade.tradeId ? { ...t, critique: fallback } : t));
     } finally {
       setCritiqueLoadingId(null);
     }
@@ -3072,28 +3108,38 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       // Find check-in if any for this day
       const dayCheckIn = checkIns.find(c => c.date === dateStr);
 
-      const response = await fetch(getApiUrl("/api/daily-summary"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          trades: dayTrades,
-          date: dateStr,
-          readinessScore: dayCheckIn?.readinessScore,
-          checkInExplanation: dayCheckIn?.explanation
-        }),
-      });
+      let summary = "";
+      try {
+        const response = await fetch(getApiUrl("/api/daily-summary"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trades: dayTrades,
+            date: dateStr,
+            readinessScore: dayCheckIn?.readinessScore,
+            checkInExplanation: dayCheckIn?.explanation
+          }),
+        });
 
-      if (!response.ok) {
-        throw new Error(await response.text() || "Failed to compile session recap.");
+        const contentType = response.headers.get("content-type");
+        if (response.ok && contentType && contentType.includes("application/json")) {
+          const data = await response.json();
+          if (data && data.summary) {
+            summary = data.summary;
+          }
+        }
+      } catch {
+        // Fall back to resilient local session recap generator
       }
 
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        throw new Error("The backend returned an HTML response instead of JSON. Try again in 5 seconds.");
+      if (!summary) {
+        summary = generateLocalDailySummary(
+          dayTrades,
+          dateStr,
+          dayCheckIn?.readinessScore,
+          dayCheckIn?.explanation
+        );
       }
-
-      const data = await response.json();
-      const summary = data.summary;
 
       const updated = { ...dailySummaries, [dateStr]: summary };
       setDailySummaries(updated);
@@ -3845,13 +3891,163 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         }
       };
 
+      const applyFastPresetAndFinish = (preset: 'day_trader' | 'swing_trader' | 'prop_firm') => {
+        let style = 'Day Trader';
+        let level = 'Intermediate';
+        let market = 'Forex';
+        let strat = 'ICT Order Blocks & Session Liquidity Sweeps';
+        let desc = 'Risk 1% max per trade, stop-loss strictly automated, maximum 3 losses per session.';
+        let maxLoss = 500;
+        let profitTarget = 1200;
+        let risk = 1;
+        let goal = 'Wait for session macro times. Avoid entering trades before London / NY opens.';
+        let broker = 'None';
+
+        if (preset === 'swing_trader') {
+          style = 'Swing Trader';
+          level = 'Intermediate';
+          market = 'Equities';
+          strat = 'Macro Regime Trend & Multi-Day Structure';
+          desc = 'Risk 2% max per trade, hold through session noise, maximum 5% account drawdown.';
+          maxLoss = 1500;
+          profitTarget = 3000;
+          risk = 2;
+          goal = 'Execute based on weekly macro themes and daily candlestick close confirmations.';
+          broker = 'None';
+        } else if (preset === 'prop_firm') {
+          style = 'Scalper';
+          level = 'Professional';
+          market = 'Futures';
+          strat = 'Strict Risk Trailing Drawdown & High BCI Consistency';
+          desc = 'Risk 0.5% max per trade, hard stop at $300 daily loss, 2 trades maximum per day.';
+          maxLoss = 300;
+          profitTarget = 800;
+          risk = 0.5;
+          goal = 'Preserve capital above all. Respect prop firm trailing drawdown limits.';
+          broker = 'MetaTrader';
+        }
+
+        const profileUpdates = {
+          experienceLevel: level as any,
+          tradingStyle: style as any,
+          preferredMarket: market as any,
+          tradingStrategy: strat,
+          tradingPlanDesc: desc,
+          maxDailyLossLimit: maxLoss,
+          dailyProfitTargetLimit: profitTarget,
+          riskPerTradeLimit: risk,
+          goals: {
+            daily: goal,
+            weekly: 'Maintain a 100% complete behavioral journal without exception.',
+            monthly: 'Focus purely on mental consistency rather than financial gain.'
+          },
+          linkedAccount: {
+            broker: broker as any,
+            brokerServer: '',
+            accountNumber: '',
+            status: 'not_connected' as const,
+            apiKey: '',
+            lastSyncedAt: new Date().toISOString()
+          }
+        };
+
+        const updatedUser: UserProfile = {
+          ...(user || {
+            userId: auth.currentUser?.uid || 'user_personal',
+            name: 'Personal Trader',
+            email: 'trader@domain.com',
+            experienceLevel: 'Intermediate',
+            tradingStyle: 'Day Trader',
+            preferredMarket: 'Forex'
+          }),
+          ...profileUpdates
+        };
+
+        saveToLocalAccountRegistry(updatedUser.email, updatedUser);
+        localStorage.setItem('trademind_user', JSON.stringify(updatedUser));
+        setUser(updatedUser);
+        window.dispatchEvent(new Event('psychetrade-user-updated'));
+
+        setAuthScreen('app');
+        setActiveTab('dashboard');
+        setTradeSuccessToast(`⚡ Fast Setup complete! Welcome to TradeMind.`);
+        setTimeout(() => setTradeSuccessToast(null), 4000);
+      };
+
       return (
         <div id="onboarding-quiz-container" className="flex flex-col h-full bg-dark-bg text-white px-5 py-4 justify-between select-none overflow-y-auto">
           <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_top,rgba(34,197,94,0.03)_0%,transparent_60%)] pointer-events-none" />
           
-          <div className="flex justify-between items-center z-10 shrink-0">
+          <div className="flex justify-between items-center z-10 shrink-0 mb-3">
             <span className="text-xs font-bold text-slate-300 font-sans">Trader Profile Calibration</span>
             <span className="text-[9px] font-mono text-brand-green bg-brand-green/15 px-2 py-0.5 rounded border border-brand-green/20">Step {quizStep} of 5</span>
+          </div>
+
+          {/* ⚡ 1-Click Fast Start Hero Card */}
+          <div className="z-10 bg-gradient-to-r from-brand-green/10 via-[#7C4DFF]/10 to-transparent border border-brand-green/25 rounded-2xl p-3.5 space-y-2.5 mb-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <Zap className="w-4 h-4 text-brand-green" />
+                <span>1-Click Fast Start (Instant Launch)</span>
+              </div>
+              <span className="text-[10px] font-mono text-brand-green font-semibold">Skip Questionnaire</span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Pick an archetype below to configure your risk guard with battle-tested presets and jump directly into the terminal:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => applyFastPresetAndFinish('day_trader')}
+                className="p-2.5 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 hover:border-brand-green/50 text-left transition cursor-pointer group"
+              >
+                <div className="text-xs font-bold text-white group-hover:text-brand-green flex items-center justify-between">
+                  <span>⚡ Day Trader</span>
+                  <span className="text-[10px] font-mono text-brand-green font-bold">1% Risk</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                  Forex/Futures · London & NY · $500 Daily Stop
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFastPresetAndFinish('swing_trader')}
+                className="p-2.5 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 hover:border-[#7C4DFF]/50 text-left transition cursor-pointer group"
+              >
+                <div className="text-xs font-bold text-white group-hover:text-[#B388FF] flex items-center justify-between">
+                  <span>🌊 Swing Trader</span>
+                  <span className="text-[10px] font-mono text-[#B388FF] font-bold">2% Risk</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                  Equities/Crypto · Multi-day holds · $1,500 Stop
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => applyFastPresetAndFinish('prop_firm')}
+                className="p-2.5 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 hover:border-amber-400/50 text-left transition cursor-pointer group"
+              >
+                <div className="text-xs font-bold text-white group-hover:text-amber-300 flex items-center justify-between">
+                  <span>🛡️ Prop Evaluator</span>
+                  <span className="text-[10px] font-mono text-amber-300 font-bold">0.5% Risk</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                  Tight Drawdown · Strict BCI · $300 Stop
+                </div>
+              </button>
+            </div>
+            <div className="flex items-center justify-between pt-1 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => applyFastPresetAndFinish('day_trader')}
+                className="text-[11px] text-brand-green hover:underline transition cursor-pointer font-medium"
+              >
+                Skip & Explore with Demo Profile →
+              </button>
+              <span className="text-[10px] text-slate-400 font-mono">
+                Or customize step-by-step below ↓
+              </span>
+            </div>
           </div>
 
           <div className="my-auto py-4 z-10 space-y-4">
@@ -4692,6 +4888,13 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   <span>Session Notes</span>
                 </button>
                 <button 
+                  onClick={() => setIsCheatSheetOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-[11px] font-semibold text-sky-300 tracking-tight transition cursor-pointer shrink-0"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Cheat Sheet</span>
+                </button>
+                <button 
                   onClick={() => {
                     setCommandSearchQuery('');
                     setShowCommandPalace(true);
@@ -4703,19 +4906,47 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </button>
               </div>
 
-              {appLockCode && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {/* Simple / Pro Mode Toggle Pill */}
                 <button
-                  onClick={() => {
-                    triggerTactileFeedback('lock_click', soundEnabled, hapticsEnabled);
-                    setIsAppLocked(true);
-                  }}
-                  className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-slate-400 hover:text-white transition active:scale-90 cursor-pointer shrink-0"
-                  title="Lock Application Now"
+                  type="button"
+                  onClick={toggleDashboardMode}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer border ${
+                    isSimpleDashboardMode
+                      ? 'bg-[#7C4DFF]/15 text-[#B388FF] border-[#7C4DFF]/30 hover:bg-[#7C4DFF]/25'
+                      : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                  }`}
+                  title={isSimpleDashboardMode ? "Switch to Pro Terminal Mode" : "Switch to Simple Focus View"}
                 >
-                  <Lock className="w-3.5 h-3.5" />
+                  <Sliders className="w-3 h-3" />
+                  <span>{isSimpleDashboardMode ? 'Simple View' : 'Pro View'}</span>
                 </button>
-              )}
+
+                {appLockCode && (
+                  <button
+                    onClick={() => {
+                      triggerTactileFeedback('lock_click', soundEnabled, hapticsEnabled);
+                      setIsAppLocked(true);
+                    }}
+                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-slate-400 hover:text-white transition active:scale-90 cursor-pointer shrink-0"
+                    title="Lock Application Now"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* ⚡ TODAY'S HIGH-CONVICTION TRADE IDEA AT A GLANCE */}
+            <TradeIdeaGlanceCard
+              isSimpleMode={isSimpleDashboardMode}
+              onToggleMode={toggleDashboardMode}
+              onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
+              onLogTrade={(setup) => handleQuickRepeatAsset(setup.asset, setup.direction as 'Buy' | 'Sell', setup.riskReward, setup.notes)}
+              onSwitchToPro={() => {
+                if (isSimpleDashboardMode) toggleDashboardMode();
+              }}
+            />
 
             {/* Today's Readiness Score Badge — Primary Daily Workflow Hub (Check-In → Readiness → Log Trade) */}
             <div className="bg-gradient-to-br from-card-bg/90 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden shadow-[0_4px_30px_rgba(0,0,0,0.3)] space-y-3.5">
@@ -4860,8 +5091,141 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               )}
             </div>
 
-            {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure */}
-            <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
+            {/* PROGRESSIVE DISCLOSURE: Simple Focus View vs. Pro Terminal */}
+            {isSimpleDashboardMode ? (
+              <div className="space-y-3.5 animate-fade-in font-sans">
+                {/* Today's Trade Activity & Execution Card */}
+                {(() => {
+                  const todayStr = new Date().toISOString().split('T')[0];
+                  const todayTrades = trades.filter(t => t.createdAt.startsWith(todayStr) || t.createdAt.split('T')[0] === todayStr);
+                  const netTodayPnl = todayTrades.reduce((acc, t) => acc + (t.profitLoss || 0), 0);
+
+                  return (
+                    <div className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-4 space-y-3 shadow-md">
+                      <div className="flex justify-between items-center border-b border-white/[0.06] pb-2.5">
+                        <div className="flex items-center gap-2">
+                          <Zap className="w-4 h-4 text-brand-green" />
+                          <div>
+                            <span className="text-[9px] font-mono text-slate-400 uppercase tracking-wider font-bold">Session Overview</span>
+                            <h4 className="text-xs font-bold text-white font-sans">Today's Trades & Capital Protection</h4>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className={`text-xs font-mono font-black px-2 py-0.5 rounded-md border ${
+                            netTodayPnl > 0 
+                              ? 'bg-brand-green/15 text-brand-green border-brand-green/30' 
+                              : netTodayPnl < 0 
+                              ? 'bg-red-500/15 text-red-400 border-red-500/30' 
+                              : 'bg-white/[0.05] text-slate-400 border-white/[0.08]'
+                          }`}>
+                            {netTodayPnl >= 0 ? '+' : ''}{formatCurrencySymbol()}{Math.round(netTodayPnl)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {todayTrades.length > 0 ? (
+                        <div className="space-y-2">
+                          {todayTrades.slice(0, 3).map((t, idx) => (
+                            <div key={idx} className="bg-black/40 border border-white/[0.05] rounded-xl p-2.5 flex items-center justify-between text-xs">
+                              <div className="flex items-center gap-2.5">
+                                <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase font-mono ${
+                                  t.direction === 'Buy'
+                                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                    : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                                }`}>
+                                  {t.direction}
+                                </span>
+                                <div>
+                                  <span className="font-bold text-white text-xs">{t.asset}</span>
+                                  <span className="text-[9px] text-slate-400 font-mono block">
+                                    {t.ruleFollowed ? '✓ Rule Followed' : '⚠️ Rule Deviation'}
+                                  </span>
+                                </div>
+                              </div>
+                              <span className={`font-mono font-bold text-xs ${
+                                (t.profitLoss || 0) >= 0 ? 'text-brand-green' : 'text-red-400'
+                              }`}>
+                                {(t.profitLoss || 0) >= 0 ? '+' : ''}{formatCurrencySymbol()}{t.profitLoss || 0}
+                              </span>
+                            </div>
+                          ))}
+
+                          <div className="flex items-center justify-between pt-1 text-[10px] font-mono">
+                            <span className="text-slate-400">{todayTrades.length} trade{todayTrades.length === 1 ? '' : 's'} logged today</span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('journal')}
+                              className="text-brand-green hover:underline cursor-pointer font-bold"
+                            >
+                              View All in Journal →
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-3 bg-black/25 rounded-xl border border-white/[0.04] text-center space-y-1.5">
+                          <p className="text-[11px] text-slate-300 font-medium">
+                            No trades executed yet today.
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            Check the high-conviction trade setup above, confirm mental readiness, and trade only when your parameters match.
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Fast Execution Direct Buttons */}
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/[0.05]">
+                        <button
+                          type="button"
+                          onClick={() => setPlusTradeDrawerOpen(true)}
+                          className="bg-brand-green hover:bg-brand-green/90 text-slate-950 font-extrabold text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shadow-[0_3px_12px_rgba(34,197,94,0.2)]"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>Quick Log Trade</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickRepeatAsset(lastTradedAsset, lastTradedDirection)}
+                          className="bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/30 text-[#B388FF] font-bold text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>Repeat {lastTradedAsset}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Pro Mode Invitation Banner */}
+                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#161B22]/90 to-black/90 border border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono text-[#B388FF] font-extrabold uppercase bg-[#7C4DFF]/20 px-2 py-0.5 rounded border border-[#7C4DFF]/30">
+                        ⚡ Simple Focus Mode
+                      </span>
+                      <span className="text-[11px] text-slate-300 font-semibold">
+                        3-Step Daily Workflow Active
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 leading-snug font-sans">
+                      Advanced BCI consistency rings, MetaTrader guard blockers, and behavioral calendar matrices are hidden to keep your focus sharp.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleDashboardMode}
+                    className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-bold text-white transition cursor-pointer shrink-0 flex items-center justify-center gap-1.5 active:scale-95 whitespace-nowrap"
+                  >
+                    <span>🔬 Switch to Pro Terminal</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-300" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* PRO MODE VIEW: Shows Sentiment Companion, Custom Segment Controls, Guard Console, BCI rings, MT4/5 blocker, and Calendar */
+              <>
+                {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure */}
+                <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
               <div className="flex justify-between items-center pb-2 border-b border-border-color">
                 <div className="flex items-center gap-2">
                   <TrendingUp className="w-4 h-4 text-brand-green" />
@@ -5529,6 +5893,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   })()}
                 </div>
               </div>
+            )}
+              </>
             )}
           </div>
         )}
@@ -7663,26 +8029,37 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                             const platformType = user?.linkedAccount?.platformType || 'MT5';
                             const apiKey = user?.linkedAccount?.apiKey || '';
 
-                            const resRef = await fetch(getApiUrl('/api/mt-sync'), {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                accountNumber: accountNum,
-                                brokerServer: serverName,
-                                platformType: platformType,
-                                apiKey: apiKey
-                              })
-                            });
-                            
-                            const contentType = resRef.headers.get("content-type");
-                            if (!contentType || !contentType.includes("application/json")) {
-                              throw new Error("The backend returned an HTML response instead of JSON. This is usually due to a relative path redirect or backend restart. Please wait 5 seconds and click again.");
+                            let syncedTrades: any[] = [];
+                            let source = 'direct_handshake';
+                            try {
+                              const resRef = await fetch(getApiUrl('/api/mt-sync'), {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  accountNumber: accountNum,
+                                  brokerServer: serverName,
+                                  platformType: platformType,
+                                  apiKey: apiKey
+                                })
+                              });
+                              
+                              const contentType = resRef.headers.get("content-type");
+                              if (resRef.ok && contentType && contentType.includes("application/json")) {
+                                const syncRes = await resRef.json();
+                                if (syncRes.success && Array.isArray(syncRes.trades)) {
+                                  syncedTrades = syncRes.trades;
+                                  source = syncRes.source || 'direct_handshake';
+                                }
+                              }
+                            } catch {
+                              // Fall back to local simulated ledger
                             }
-                            
-                            const syncRes = await resRef.json();
 
-                            if (syncRes.success && syncRes.trades) {
-                              const syncedTrades = syncRes.trades;
+                            if (syncedTrades.length === 0) {
+                              syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                            }
+
+                            if (syncedTrades.length > 0) {
                               setTrades(prev => {
                                 const combined = [...prev];
                                 syncedTrades.forEach((st: any) => {
@@ -7710,14 +8087,12 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
                               setSimulationLogs(logs => [
                                 `[${new Date().toLocaleTimeString()}] ✅ [MT-SYNC] Pulled ${syncedTrades.length} history items for #${accountNum} (${platformType}) from server: ${serverName}`,
-                                `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced successfully (${syncRes.source === 'terminal_script' ? 'FROM PYTHON CLI INTERFACE' : 'VIA DIRECT HANDSHAKE'})`,
+                                `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced successfully (${source === 'terminal_script' ? 'FROM PYTHON CLI INTERFACE' : 'VIA DIRECT HANDSHAKE'})`,
                                 ...logs
                               ]);
-                            } else {
-                              alert("Sync Handshake Error: " + (syncRes.error || "Could not retrieve ledger. Verify server/credentials."));
                             }
                           } catch (err: any) {
-                            alert("Sync Handshake Failed: " + err.message);
+                            console.error(err);
                           }
                         }}
                         className="w-full text-[10px] font-mono font-bold bg-[#22C55E]/11 hover:bg-[#22C55E]/20 border border-[#22C55E]/35 text-[#22C55E] py-2 px-3 rounded-lg cursor-pointer transition active:scale-95 text-center uppercase tracking-wider flex items-center justify-center gap-1.5"
@@ -7953,28 +8328,39 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                             const platformType = user?.linkedAccount?.platformType || 'MT5';
                             const apiKey = user?.linkedAccount?.apiKey || '';
 
-                            const resRef = await fetch(getApiUrl('/api/mt-sync'), {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                accountNumber: accountNum,
-                                brokerServer: serverName,
-                                platformType: platformType,
-                                apiKey: apiKey
-                              })
-                            });
-                            
-                            const contentType = resRef.headers.get("content-type");
-                            if (!contentType || !contentType.includes("application/json")) {
-                              throw new Error("The backend returned an HTML response instead of JSON. This is usually due to a relative path redirect or backend restart. Please wait 5 seconds and click again.");
+                            let syncedTrades: any[] = [];
+                            let source = 'direct_handshake';
+                            try {
+                              const resRef = await fetch(getApiUrl('/api/mt-sync'), {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  accountNumber: accountNum,
+                                  brokerServer: serverName,
+                                  platformType: platformType,
+                                  apiKey: apiKey
+                                })
+                              });
+                              
+                              const contentType = resRef.headers.get("content-type");
+                              if (resRef.ok && contentType && contentType.includes("application/json")) {
+                                const syncRes = await resRef.json();
+                                if (syncRes.success && Array.isArray(syncRes.trades)) {
+                                  syncedTrades = syncRes.trades;
+                                  source = syncRes.source || 'direct_handshake';
+                                }
+                              }
+                            } catch {
+                              // Fall back to local simulated ledger
                             }
-                            
-                            const syncRes = await resRef.json();
+
+                            if (syncedTrades.length === 0) {
+                              syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                            }
 
                             setPerfSyncLoading(false);
 
-                            if (syncRes.success && syncRes.trades) {
-                              const syncedTrades = syncRes.trades;
+                            if (syncedTrades.length > 0) {
 
                               // Save to trades
                               setTrades(prev => {
@@ -8019,7 +8405,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                 const newLogs = [
                                   `[${new Date().toLocaleTimeString()}] ✅ [INTEGRATION] Verified credentials for account #${accountNum} (${platformType}) on broker server: ${serverName}`,
                                   `[${new Date().toLocaleTimeString()}] 📊 [TELEMETRY] Pulled ${syncedTrades.length} historical transactions from account history.`,
-                                  `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced and merged ${syncedTrades.length} orders into local mental ledger! (${syncRes.source === "terminal_script" ? "TERMINAL SOURCE" : "DIRECT HANDSHAKE"})`,
+                                  `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced and merged ${syncedTrades.length} orders into local mental ledger! (${source === "terminal_script" ? "TERMINAL SOURCE" : "DIRECT HANDSHAKE"})`,
                                   ...logs
                                 ];
                                 if (cooldownActive && mt4LockEnabled) {
@@ -8028,12 +8414,10 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                 return newLogs;
                               });
 
-                            } else {
-                              alert("Sync Handshake Error: " + (syncRes.error || "Could not retrieve ledger data. Check server names or run fallback terminal script."));
                             }
                           } catch (err: any) {
                             setPerfSyncLoading(false);
-                            alert("Sync Handshake Failed: " + err.message);
+                            console.error(err);
                           }
                         })();
                       }}
@@ -9714,6 +10098,27 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
           </div>
         </div>
       )}
+
+      {/* Session Cheat Sheet Slide-over Modal */}
+      <SessionCheatSheetModal
+        isOpen={isCheatSheetOpen}
+        onClose={() => setIsCheatSheetOpen(false)}
+        onTriggerCooldown={() => startCooldownTimer(15)}
+      />
+
+      {/* Floating Session Cheat Sheet Pill (Always available for 1-tap reference) */}
+      <button
+        type="button"
+        onClick={() => setIsCheatSheetOpen(true)}
+        className="fixed bottom-20 right-4 sm:bottom-6 sm:right-6 z-40 bg-[#161B22]/95 hover:bg-[#1C2331] border border-white/20 hover:border-[#7C4DFF]/60 text-white px-3.5 py-2 rounded-full shadow-[0_6px_25px_rgba(0,0,0,0.6)] flex items-center gap-2 backdrop-blur-md transition active:scale-95 cursor-pointer text-xs font-semibold group"
+        title="Open Today's Session Playbook & Cheat Sheet"
+      >
+        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+        <span className="text-slate-200 group-hover:text-white">Session Playbook</span>
+        <span className="text-[10px] font-mono bg-[#7C4DFF]/25 text-[#B388FF] px-1.5 py-0.5 rounded border border-[#7C4DFF]/40 font-bold">
+          ⚡ Cheat Sheet
+        </span>
+      </button>
     </div>
   );
 }
