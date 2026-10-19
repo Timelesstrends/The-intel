@@ -28,7 +28,7 @@ import {
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { getApiUrl } from '../lib/api';
 import { generateLocalCritique, generateLocalDailySummary, generateLocalPlanAnalysis, generateLocalSyncedTrades } from '../lib/fallbacks';
-import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
+import { TradeIdeaGlanceCard, LiveMarketContext } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
 
 
@@ -990,6 +990,18 @@ export default function InteractiveApp({
   const [showCheckInHistory, setShowCheckInHistory] = useState<boolean>(false);
   const [quickTradeDirection, setQuickTradeDirection] = useState<'Buy' | 'Sell'>('Buy');
 
+  // --- LIVE MACRO TELEMETRY STATE (Real Yields, DXY, Regime, Fed Odds) ---
+  const [liveMacroTelemetry, setLiveMacroTelemetry] = useState<LiveMarketContext>({
+    activeRegime: 'REFLATION',
+    realYieldBps: -4,
+    dxyPct: 0.22,
+    us2yChangeBps: -5,
+    goldPct: -0.61,
+    nasdaqPct: 1.25,
+    fedProbCut: 58,
+    lastUpdated: 'Live'
+  });
+
   // --- COOLDOWN SYSTEM STATE ---
   const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
   const [cooldownActive, setCooldownActive] = useState<boolean>(false);
@@ -1413,15 +1425,40 @@ export default function InteractiveApp({
     }
   };
 
+  const fetchMacroTelemetry = async () => {
+    try {
+      const res = await fetch(getApiUrl('/api/macro-terminal-feed'));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.success && data.crossMarketQuotes) {
+        const q = data.crossMarketQuotes;
+        setLiveMacroTelemetry({
+          activeRegime: data.regimeDetection?.activeRegime || 'REFLATION',
+          realYieldBps: q.realYield10y?.changeBps ?? -4,
+          dxyPct: q.dxy?.changePct ?? 0.22,
+          us2yChangeBps: q.us2y?.changeBps ?? -5,
+          goldPct: q.gold?.changePct ?? -0.61,
+          nasdaqPct: q.nasdaq?.changePct ?? 1.25,
+          fedProbCut: data.fedWatch?.prob25bpCut ?? 58,
+          lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        });
+      }
+    } catch {
+      // resilient fallback preserved
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'dashboard') {
       fetchFngData(false);
+      fetchMacroTelemetry();
     }
   }, [activeTab]);
 
   useEffect(() => {
     const handleGlobalRefresh = () => {
       fetchFngData(true);
+      fetchMacroTelemetry();
     };
     window.addEventListener('the-intel-refresh-all', handleGlobalRefresh);
     return () => window.removeEventListener('the-intel-refresh-all', handleGlobalRefresh);
@@ -4942,6 +4979,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               isSimpleMode={isSimpleDashboardMode}
               onToggleMode={toggleDashboardMode}
               onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
+              liveContext={liveMacroTelemetry}
               onLogTrade={(setup) => handleQuickRepeatAsset(setup.asset, setup.direction as 'Buy' | 'Sell', setup.riskReward, setup.notes)}
               onSwitchToPro={() => {
                 if (isSimpleDashboardMode) toggleDashboardMode();

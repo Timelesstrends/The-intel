@@ -12,7 +12,8 @@ import {
   RefreshCw,
   HelpCircle,
   Clock,
-  Sparkles
+  Sparkles,
+  Compass
 } from 'lucide-react';
 
 interface SessionCheatSheetModalProps {
@@ -120,6 +121,16 @@ export const SessionCheatSheetModal: React.FC<SessionCheatSheetModalProps> = ({
     return () => clearInterval(interval);
   }, [breathingActive]);
 
+  // Handle ESC key press to close
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const toggleCheck = (key: string) => {
@@ -127,8 +138,14 @@ export const SessionCheatSheetModal: React.FC<SessionCheatSheetModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className="bg-[#10131A] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto flex flex-col shadow-2xl relative">
+    <div 
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-fade-in"
+    >
+      <div 
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#10131A] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto flex flex-col shadow-2xl relative"
+      >
         {/* Header */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-white/10 sticky top-0 bg-[#10131A]/95 backdrop-blur z-20">
           <div className="flex items-center gap-2">
@@ -187,10 +204,11 @@ export const SessionCheatSheetModal: React.FC<SessionCheatSheetModalProps> = ({
                       {item.bias}
                     </span>
                   </div>
-                  <div className="text-[11px] font-mono text-[#B388FF] font-medium">
-                    {item.keyLevel}
+                  <div className="text-[10.5px] font-mono text-[#B388FF] font-semibold flex items-center gap-1.5 bg-[#7C4DFF]/10 border border-[#7C4DFF]/20 px-2 py-1 rounded-lg">
+                    <Compass className="w-3 h-3 text-[#B388FF] shrink-0" />
+                    <span className="leading-tight">{item.situationContext}</span>
                   </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed font-sans">
+                  <p className="text-[11px] text-slate-300 leading-relaxed font-sans">
                     {item.rationale}
                   </p>
                 </div>

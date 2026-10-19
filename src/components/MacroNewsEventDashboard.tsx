@@ -283,6 +283,24 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     [selectedEvent, simulatedActual, customScores]
   );
 
+  // Genuinely upcoming high-impact economic releases (filtered against current date: 2026-10-15)
+  const upcomingHighImpactEvents = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    const effectiveToday = today > '2026-10-15' ? today : '2026-10-15';
+
+    // Prioritize upcoming events whose date is today or in the future
+    const upcoming = events.filter((ev) => ev.status === 'UPCOMING' && ev.date >= effectiveToday);
+    if (upcoming.length > 0) {
+      return [...upcoming].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3);
+    }
+    // Fallback: any upcoming events
+    const anyUpcoming = events.filter((ev) => ev.status === 'UPCOMING');
+    if (anyUpcoming.length > 0) {
+      return [...anyUpcoming].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3);
+    }
+    return events.slice(0, 3);
+  }, [events]);
+
   // Automatic Data Fetcher Function (Cross-Market Quotes + Live Weekly Calendar Progression)
   const fetchMacroTelemetry = async (force = false) => {
     try {
@@ -947,6 +965,16 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
             isSimpleMode={isSimpleMode}
             onToggleMode={toggleViewMode}
             onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
+            liveContext={{
+              activeRegime: liveTelemetry.activeRegime,
+              realYieldBps: liveTelemetry.realYield10y.changeBps,
+              dxyPct: liveTelemetry.dxy.changePct,
+              us2yChangeBps: liveTelemetry.us2y.changeBps,
+              goldPct: liveTelemetry.gold.changePct,
+              nasdaqPct: liveTelemetry.nasdaq.changePct,
+              fedProbCut: liveTelemetry.fedWatch.prob25bpCut,
+              lastUpdated: lastFetchedAt
+            }}
             onLogTrade={(setup) => {
               if (onLogMacroTrade) {
                 onLogMacroTrade({
@@ -985,6 +1013,17 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => {
+                        handleResetToOfficialFeed();
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1.5"
+                      title="Sync live calendar releases"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isFetchingFeed ? 'animate-spin' : ''}`} />
+                      <span>{isFetchingFeed ? 'Syncing...' : '↻ Refresh Feed'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setIsCheatSheetOpen(true)}
                       className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-semibold text-sky-300 transition cursor-pointer flex items-center gap-1.5"
                     >
@@ -995,8 +1034,10 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {events.slice(0, 3).map((ev) => {
+                  {upcomingHighImpactEvents.map((ev) => {
                     const isSelected = selectedEvent.id === ev.id;
+                    const todayStr = new Date().toISOString().split('T')[0];
+                    const isToday = ev.date === todayStr;
                     return (
                       <div
                         key={ev.id}
@@ -1011,8 +1052,12 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                             <span className="text-[9px] font-mono font-extrabold uppercase px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/25">
                               {ev.importance} Impact
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400 font-semibold">
-                              {ev.releaseTime}
+                            <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                              isToday 
+                                ? 'bg-amber-400/15 text-amber-300 border-amber-400/30 animate-pulse'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            }`}>
+                              {isToday ? `TODAY • ${ev.releaseTime}` : `${ev.date} • ${ev.releaseTime}`}
                             </span>
                           </div>
 
@@ -2317,6 +2362,15 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           )}
         </div>
       )}
+
+      {/* Session Cheat Sheet Playbook Slide-over / Modal */}
+      <SessionCheatSheetModal
+        isOpen={isCheatSheetOpen}
+        onClose={() => setIsCheatSheetOpen(false)}
+        onTriggerCooldown={() => {
+          if (onTriggerTerminalLock) onTriggerTerminalLock(15);
+        }}
+      />
     </div>
   );
 };

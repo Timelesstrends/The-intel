@@ -12,7 +12,9 @@ import {
   Sparkles,
   Sliders,
   CheckCircle2,
-  BookOpen
+  BookOpen,
+  Compass,
+  Layers
 } from 'lucide-react';
 
 export interface TradeIdeaSetup {
@@ -23,12 +25,12 @@ export interface TradeIdeaSetup {
   conviction: number; // 0 - 100
   timeHorizon: string;
   headlineThesis: string;
-  macroTrigger: string;
-  invalidationLevel: string;
-  profitTargetWindow: string;
-  maxRiskCap: string;
-  timingWindow: string;
-  psychologicalDirective: string;
+  situationContext: string; // The situational market environment & regime driver
+  structuralPattern: string; // Price structure context (e.g. liquidity sweep, VWAP reclaim)
+  invalidationContext: string; // Structural condition that invalidates the trade (no static broker prices)
+  targetObjective: string; // Structural target context (e.g. opposing liquidity pool, prior day value area)
+  timingAndRisk: string; // Risk sizing and execution window
+  psychologicalDirective: string; // Tactical mental discipline rule
 }
 
 const PRESET_IDEAS: TradeIdeaSetup[] = [
@@ -40,12 +42,12 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     conviction: 88,
     timeHorizon: 'Intraday NY Session',
     headlineThesis: 'Growth Tech Multiple Expansion on Falling Real Yields',
-    macroTrigger: 'Cooling Average Hourly Earnings (0.1% vs 0.3% exp) + NFP miss dropped 10Y real yields (-4 bps), creating favorable duration tailwinds into tech equities.',
-    invalidationLevel: 'Stop-Loss firmly below 20,480 (NY pre-market swing low)',
-    profitTargetWindow: '20,720 – 20,800 (Previous Day High + Buy-Side Liquidity Pool)',
-    maxRiskCap: '1.0% Equity maximum. Scale down to 0.5% if entering before 09:45 EDT open.',
-    timingWindow: 'Optimal entry: 09:45 – 11:30 EDT. Do not chase the initial 09:30 open spike.',
-    psychologicalDirective: 'Patience required: Wait for liquidity sweep of session lows before triggering entry. Zero FOMO executions on extended green bars.'
+    situationContext: '10-Year U.S. Real Yields declining (-4 bps) following deceleration in Average Hourly Earnings. Lower discount rates create strong institutional duration tailwinds for mega-cap tech.',
+    structuralPattern: 'Session low liquidity sweep during NY pre-market, followed by a confirmed 5-minute Market Structure Shift (MSS) reclaiming session VWAP.',
+    invalidationContext: 'Violating the session swing low or failing to sustain acceptance above session VWAP immediately invalidates the long thesis.',
+    targetObjective: 'Expansion toward buy-side liquidity resting at previous day high & upper value area balance.',
+    timingAndRisk: '09:45 – 11:30 EDT | Max 1.0% Equity. Scale down to 0.5% if initiating prior to opening bell volatility settling.',
+    psychologicalDirective: 'Patience required: Do not chase extended green bars at the 09:30 open. Wait for the liquidity sweep and confirmed higher-low retest.'
   },
   {
     symbol: 'XAUUSD',
@@ -55,12 +57,12 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     conviction: 72,
     timeHorizon: 'Range Consolidation',
     headlineThesis: 'DXY Rebound Pressure vs. Long-Term Lower Rate Support',
-    macroTrigger: 'Fed speakers emphasizing patient easing pace sparked a Dollar Index (DXY) bounce, capping immediate upside momentum while geopolitical bid keeps downside protected.',
-    invalidationLevel: 'Bullish invalidation below $2,634 / Bearish breakout above $2,670',
-    profitTargetWindow: 'Mean-reversion range: $2,642 support to $2,664 resistance',
-    maxRiskCap: '0.75% Equity maximum. Reduce sizing during high spread session turnovers.',
-    timingWindow: 'London / NY morning overlap (08:00 – 11:00 EDT). Avoid late afternoon Chop.',
-    psychologicalDirective: 'Do not force setups in consolidation. If price is stuck in the mid-range ($2,652), wait for boundary rejections.'
+    situationContext: 'Two-way conflicting order flow: Fed speakers emphasizing gradual rate cuts support the Dollar Index (DXY), while ongoing central bank reserve accumulation and geopolitical hedging protect the downside.',
+    structuralPattern: 'Multi-session range consolidation without directional commitment. Price oscillating between session balance boundaries with contracting volume.',
+    invalidationContext: 'Remain completely hands-off inside mid-range equilibrium. Setup only activates upon confirmed structural breakout and retest of session extremes.',
+    targetObjective: 'Mean-reversion targeting internal session Point of Control (POC) and opposing range boundaries only.',
+    timingAndRisk: 'London / NY overlap (08:00 – 11:00 EDT) only | Max 0.75% Equity. Spread widens during turnovers; avoid oversized leverage.',
+    psychologicalDirective: 'Do not force trades in tight consolidation. Accepting "No Trade" as an active institutional position preserves capital for A+ setups.'
   },
   {
     symbol: 'EURUSD',
@@ -70,12 +72,12 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     conviction: 81,
     timeHorizon: 'Session Trend Continuation',
     headlineThesis: 'Transatlantic Yield Divergence Favors U.S. Dollar',
-    macroTrigger: 'Widening 2-year yield spread in favor of Treasuries over German Bunds continues to suppress euro rallies towards 1.0900.',
-    invalidationLevel: 'Stop-Loss above 1.0915 (Session High + Invalidation)',
-    profitTargetWindow: '1.0820 – 1.0840 (Weekly Value Area Low)',
-    maxRiskCap: '1.0% Equity maximum with trailing stop activated at 1.5R in profit.',
-    timingWindow: 'Active during London continuation into NY Open (07:00 – 11:30 EDT).',
-    psychologicalDirective: 'Respect the trend: Avoid counter-trend bottom picking. Only sell after confirmed structural breakdown on lower timeframes.'
+    situationContext: 'Widening 2-year yield spread between U.S. Treasuries and German Bunds continues to suppress euro rallies against persistent USD strength.',
+    structuralPattern: 'Lower-high structural rejection at European session high, followed by structural breakdown below the London opening balance.',
+    invalidationContext: 'Sustained 1-hour candle acceptance above session high and European resistance invalidates bearish continuation.',
+    targetObjective: 'Expansion toward weekly value area low and prior week sell-side liquidity pool.',
+    timingAndRisk: 'London continuation into NY morning overlap (07:00 – 11:30 EDT) | Max 1.0% Equity with trailing stop armed at 1.5R in profit.',
+    psychologicalDirective: 'Respect the trend: Resist the cognitive urge to "catch falling knives" or pick counter-trend bottoms.'
   },
   {
     symbol: 'US30',
@@ -85,12 +87,12 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     conviction: 79,
     timeHorizon: 'Intraday NY Session',
     headlineThesis: 'Soft Landing Reflation Narrative Supports Cyclicals',
-    macroTrigger: 'Resilient consumer sentiment and receding recession fears support rotation into industrials and cyclical components.',
-    invalidationLevel: 'Stop-Loss below 42,650 (Key VWAP support)',
-    profitTargetWindow: '43,100 – 43,250 (All-time high liquidity retest)',
-    maxRiskCap: '1.0% Account Equity with strict 3-point slippage tolerance.',
-    timingWindow: '09:45 – 11:45 EDT (Peak NYSE execution volume).',
-    psychologicalDirective: 'Maintain strict risk parameters. If the opening 30-minute bar is an outside engulfing candle, cancel pending limit orders.'
+    situationContext: 'Resilient retail consumption and stabilizing manufacturing prints fuel rotation out of cash and defensive instruments into industrials and cyclical equities.',
+    structuralPattern: 'Opening pullback holding above session Volume Weighted Average Price (VWAP) with expanding positive cumulative volume delta.',
+    invalidationContext: 'Loss of session VWAP support and structural close below pre-market consolidation low invalidates the long thesis.',
+    targetObjective: 'Push into buy-side liquidity resting at all-time high resistance balance.',
+    timingAndRisk: '09:45 – 11:45 EDT (Peak NYSE execution volume) | Max 1.0% Account Equity with strict slippage tolerance.',
+    psychologicalDirective: 'Never chase opening gap moves. If the opening 30-minute bar is an outside engulfing candle, cancel pending limit orders.'
   },
   {
     symbol: 'BTCUSD',
@@ -99,15 +101,26 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     direction: 'Buy',
     conviction: 75,
     timeHorizon: 'Multi-Day Hold',
-    headlineThesis: 'Global Liquidity Expansion Tailwinds',
-    macroTrigger: 'Central bank balance sheet expansion and institutional ETF inflow stabilization provide constructive base above major moving averages.',
-    invalidationLevel: 'Stop-Loss below $66,400 (4H Swing Low)',
-    profitTargetWindow: '$69,500 – $71,200 (Psychological Round Number Barrier)',
-    maxRiskCap: '1.5% Equity on spot or 2x max leverage.',
-    timingWindow: 'Continuous 24/7. Watch for weekend CME gap fill dynamics on Sunday night.',
-    psychologicalDirective: 'Filter out intraday noise and high volatility wicks. Focus on 4-hour candle closes for invalidation rather than momentary liquidity sweeps.'
+    headlineThesis: 'Global Liquidity Cycle & Institutional Inflow Tailwinds',
+    situationContext: 'Global M2 liquidity expansion and institutional ETF net inflows absorb secondary spot supply, creating structural support above multi-week moving averages.',
+    structuralPattern: 'Higher-timeframe bull flag consolidation holding above 4-hour swing lows with declining sell volume.',
+    invalidationContext: 'Confirmed 4-hour candle close below the flag support base invalidates continuation and triggers defensive capital preservation.',
+    targetObjective: 'Structural expansion into upper psychological barrier and prior swing high liquidity.',
+    timingAndRisk: 'Continuous 24/7 (Focus on London/NY cash sessions) | Max 1.5% Equity on spot or maximum 2x leverage.',
+    psychologicalDirective: 'Filter out intraday lower-timeframe noise and high-volatility wicks. Judge invalidation only on 4-hour candle closes.'
   }
 ];
+
+export interface LiveMarketContext {
+  activeRegime?: string;
+  realYieldBps?: number;
+  dxyPct?: number;
+  us2yChangeBps?: number;
+  goldPct?: number;
+  nasdaqPct?: number;
+  fedProbCut?: number;
+  lastUpdated?: string;
+}
 
 interface TradeIdeaGlanceCardProps {
   onLogTrade?: (setup: { asset: string; direction: 'Buy' | 'Sell'; notes: string; riskReward?: string }) => void;
@@ -115,6 +128,7 @@ interface TradeIdeaGlanceCardProps {
   onSwitchToPro?: () => void;
   isSimpleMode?: boolean;
   onToggleMode?: () => void;
+  liveContext?: LiveMarketContext;
 }
 
 export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
@@ -122,18 +136,60 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
   onOpenCheatSheet,
   onSwitchToPro,
   isSimpleMode = true,
-  onToggleMode
+  onToggleMode,
+  liveContext
 }) => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NASDAQ');
 
-  const currentIdea = PRESET_IDEAS.find((i) => i.symbol === selectedSymbol) || PRESET_IDEAS[0];
+  const baseIdea = PRESET_IDEAS.find((i) => i.symbol === selectedSymbol) || PRESET_IDEAS[0];
+
+  // Dynamically tailor the situational context tell based on live incoming market telemetry
+  const getDynamicTell = (idea: TradeIdeaSetup): { situationContext: string; conviction: number } => {
+    let situation = idea.situationContext;
+    let conviction = idea.conviction;
+
+    if (!liveContext) {
+      return { situationContext: situation, conviction };
+    }
+
+    if (idea.symbol === 'NASDAQ') {
+      const realYieldDelta = liveContext.realYieldBps ?? -4;
+      const regime = liveContext.activeRegime || 'REFLATION';
+      const yieldNarrative = realYieldDelta <= 0
+        ? `10-Year U.S. Real Yields declining (${realYieldDelta > 0 ? '+' : ''}${realYieldDelta} bps) under the ${regime} regime`
+        : `10-Year U.S. Real Yields pressing higher (+${realYieldDelta} bps) under ${regime}`;
+      situation = `${yieldNarrative}. Lower discount rates ease equity valuation pressure, while Nasdaq price action respects session VWAP support.`;
+      conviction = realYieldDelta <= 0 ? 88 : 74;
+    } else if (idea.symbol === 'XAUUSD') {
+      const dxyDelta = liveContext.dxyPct ?? 0.22;
+      const dxyNarrative = dxyDelta >= 0
+        ? `DXY firming (+${dxyDelta}%) provides short-term resistance`
+        : `DXY softening (${dxyDelta}%) provides relief for bullion`;
+      situation = `Two-way conflicting order flow: ${dxyNarrative}, while geopolitical hedging and central bank gold buying establish structural balance support.`;
+    } else if (idea.symbol === 'EURUSD') {
+      const spread = liveContext.us2yChangeBps ?? -5;
+      situation = `U.S. 2-Year Treasury yields currently moving (${spread > 0 ? '+' : ''}${spread} bps). Transatlantic rate divergence keeps euro rallies capped at session liquidity boundaries.`;
+    } else if (idea.symbol === 'US30') {
+      const regime = liveContext.activeRegime || 'REFLATION';
+      situation = `Current ${regime} regime supports rotation into industrials and cyclicals as soft-landing data persists across session flows.`;
+    }
+
+    return { situationContext: situation, conviction };
+  };
+
+  const dynamicData = getDynamicTell(baseIdea);
+  const currentIdea = {
+    ...baseIdea,
+    situationContext: dynamicData.situationContext,
+    conviction: dynamicData.conviction
+  };
 
   const handleLogClick = () => {
     if (onLogTrade && currentIdea.direction !== 'Wait') {
       onLogTrade({
         asset: currentIdea.displayName,
         direction: currentIdea.direction,
-        notes: `Macro Setup: ${currentIdea.headlineThesis}. Stop: ${currentIdea.invalidationLevel}. Target: ${currentIdea.profitTargetWindow}`,
+        notes: `Context Edge: ${currentIdea.headlineThesis} | Pattern: ${currentIdea.structuralPattern} | Invalidation: ${currentIdea.invalidationContext}`,
         riskReward: '1:2.5'
       });
     }
@@ -151,7 +207,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-[#B388FF] bg-[#7C4DFF]/15 border border-[#7C4DFF]/30 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
               <Zap className="w-3 h-3 text-[#B388FF]" />
-              Trade Idea at a Glance
+              Situation Context Edge Today
             </span>
             <span className="text-[11px] font-mono text-emerald-400 font-semibold flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -159,10 +215,10 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             </span>
           </div>
           <h2 className="text-base sm:text-lg font-bold text-white mt-1 tracking-tight">
-            High-Conviction Directional Edge Today
+            High-Conviction Directional Context & Playbook
           </h2>
           <p className="text-xs text-slate-400 font-medium">
-            Distilled from U.S. economic prints, real Treasury yield spreads, and regime forensics.
+            Macroeconomic regime drivers, structural order-flow patterns, and behavioral safeguards — without broker CFD price discrepancies.
           </p>
         </div>
 
@@ -193,6 +249,42 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             </button>
           </div>
         )}
+      </div>
+
+      {/* Live Market Condition Dynamic Pulse Bar */}
+      <div className="bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2.5 relative z-10 font-mono">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" />
+          <span className="text-emerald-400 font-bold text-[11px]">
+            MARKET CONDITIONS LIVE & SYNCING
+          </span>
+          <span className="text-slate-500 text-[10px]">|</span>
+          <span className="text-slate-300 text-[11px]">
+            Regime: <span className="text-[#B388FF] font-bold">{liveContext?.activeRegime || 'REFLATION'}</span>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 text-[11px] text-slate-300">
+          <span>
+            10Y Real:{' '}
+            <span className={`font-bold ${(liveContext?.realYieldBps ?? -4) <= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {(liveContext?.realYieldBps ?? -4) > 0 ? `+${liveContext?.realYieldBps ?? -4}` : (liveContext?.realYieldBps ?? -4)} bps
+            </span>
+          </span>
+          <span>
+            DXY:{' '}
+            <span className={`font-bold ${(liveContext?.dxyPct ?? 0.22) >= 0 ? 'text-sky-400' : 'text-amber-400'}`}>
+              {(liveContext?.dxyPct ?? 0.22) >= 0 ? `+${liveContext?.dxyPct ?? 0.22}%` : `${liveContext?.dxyPct ?? 0.22}%`}
+            </span>
+          </span>
+          <span>
+            Fed Cut Odds:{' '}
+            <span className="font-bold text-[#B388FF]">{liveContext?.fedProbCut ?? 58}%</span>
+          </span>
+          <span className="text-[10px] text-slate-500 hidden sm:inline">
+            (Auto-updates info & tell every 15s)
+          </span>
+        </div>
       </div>
 
       {/* Fast Asset Switcher Chips */}
@@ -229,7 +321,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
       {/* Hero Showcase Card for Selected Trade Idea */}
       <div className="bg-black/40 border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3.5 relative z-10">
-        {/* Row 1: Direction, Conviction & Thesis */}
+        {/* Row 1: Direction, Conviction & Asset Class */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-white/10">
           <div className="flex flex-wrap items-center gap-2">
             <div
@@ -248,15 +340,15 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               ) : (
                 <Clock className="w-4 h-4 text-amber-300" />
               )}
-              <span>{currentIdea.direction === 'Wait' ? 'Wait / Stand Aside' : `${currentIdea.direction} Bias`}</span>
+              <span>{currentIdea.direction === 'Wait' ? 'Sidelines / Wait' : `${currentIdea.direction} Setup`}</span>
             </div>
 
-            <span className="text-sm font-bold text-white">
+            <span className="text-xs font-bold text-white font-sans">
               {currentIdea.displayName}
             </span>
 
-            <span className="text-[11px] font-mono text-slate-400">
-              · {currentIdea.timeHorizon}
+            <span className="text-[10px] font-mono bg-white/5 border border-white/10 text-slate-400 px-2 py-0.5 rounded">
+              {currentIdea.timeHorizon}
             </span>
           </div>
 
@@ -270,65 +362,66 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Plain-English One-Sentence Catalyst */}
-        <div className="space-y-1">
-          <div className="text-xs font-bold text-white leading-snug">
-            {currentIdea.headlineThesis}
+        {/* Row 2: Headline Thesis + Situation Context */}
+        <div className="space-y-1.5 bg-white/[0.02] border border-white/5 p-3 rounded-xl">
+          <div className="text-xs font-bold text-white leading-snug flex items-center gap-1.5">
+            <Compass className="w-3.5 h-3.5 text-[#B388FF] shrink-0" />
+            <span>{currentIdea.headlineThesis}</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed font-sans">
-            {currentIdea.macroTrigger}
+            {currentIdea.situationContext}
           </p>
         </div>
 
-        {/* Row 3: The 4 Non-Negotiable Execution Rules (Grid) */}
+        {/* Row 3: 4 Non-Negotiable Situation Context Pillars (Broker-Agnostic, No Static Prices) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-          {/* Rule 1: Invalidation */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-lg p-2.5 space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-mono uppercase font-bold text-rose-400">
-              <Shield className="w-3 h-3 text-rose-400 shrink-0" />
-              <span>Invalidation Stop</span>
+          {/* Pillar 1: Structural Pattern Edge */}
+          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-emerald-400">
+              <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Structural Pattern</span>
             </div>
-            <div className="text-xs text-slate-200 font-mono font-medium leading-tight">
-              {currentIdea.invalidationLevel}
-            </div>
+            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+              {currentIdea.structuralPattern}
+            </p>
           </div>
 
-          {/* Rule 2: Profit Target Window */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-lg p-2.5 space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-mono uppercase font-bold text-emerald-400">
-              <Target className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>Profit Target Window</span>
+          {/* Pillar 2: Invalidation Context */}
+          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-rose-400">
+              <Shield className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>Invalidation Condition</span>
             </div>
-            <div className="text-xs text-slate-200 font-mono font-medium leading-tight">
-              {currentIdea.profitTargetWindow}
-            </div>
+            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+              {currentIdea.invalidationContext}
+            </p>
           </div>
 
-          {/* Rule 3: Max Risk Sizing */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-lg p-2.5 space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-mono uppercase font-bold text-amber-400">
-              <AlertCircle className="w-3 h-3 text-amber-400 shrink-0" />
-              <span>Max Risk Sizing</span>
+          {/* Pillar 3: Target Objective */}
+          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-sky-400">
+              <Target className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>Target Objective</span>
             </div>
-            <div className="text-xs text-slate-200 font-mono font-medium leading-tight">
-              {currentIdea.maxRiskCap}
-            </div>
+            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+              {currentIdea.targetObjective}
+            </p>
           </div>
 
-          {/* Rule 4: Session Execution Timing */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-lg p-2.5 space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-mono uppercase font-bold text-sky-400">
-              <Clock className="w-3 h-3 text-sky-400 shrink-0" />
-              <span>Execution Timing</span>
+          {/* Pillar 4: Timing & Risk Sizing */}
+          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-amber-400">
+              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Timing & Sizing</span>
             </div>
-            <div className="text-xs text-slate-200 font-mono font-medium leading-tight">
-              {currentIdea.timingWindow}
-            </div>
+            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+              {currentIdea.timingAndRisk}
+            </p>
           </div>
         </div>
 
         {/* Row 4: Psychological Guard Directive */}
-        <div className="bg-[#7C4DFF]/10 border border-[#7C4DFF]/20 rounded-lg p-2.5 flex items-start gap-2 text-xs">
+        <div className="bg-[#7C4DFF]/10 border border-[#7C4DFF]/20 rounded-xl p-3 flex items-start gap-2.5 text-xs">
           <Shield className="w-4 h-4 text-[#B388FF] shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <span className="font-bold text-[#B388FF] text-[11px] block uppercase tracking-wider font-mono">
@@ -350,7 +443,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-brand-green hover:bg-brand-green/90 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-[0_2px_10px_rgba(34,197,94,0.25)]"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>Log Trade with Setup</span>
+                <span>Log Trade with Context Edge</span>
               </button>
             ) : (
               <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-semibold">
@@ -362,7 +455,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               <button
                 type="button"
                 onClick={onOpenCheatSheet}
-                className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                className="px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95"
               >
                 <BookOpen className="w-3.5 h-3.5 text-sky-400" />
                 <span>Session Cheat Sheet</span>
