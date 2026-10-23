@@ -37,6 +37,8 @@ interface InteractiveAppProps {
   onLossTriggered: (trade: Trade) => void;
   overrideActiveIntervention: Trade | null;
   onClearIntervention: () => void;
+  focusMode?: boolean;
+  hideDevLogs?: boolean;
 }
 
 const REAL_COMMUNITY_BROKER_SERVERS = [
@@ -156,7 +158,9 @@ let sharedAudioCtx: AudioContext | null = null;
 export default function InteractiveApp({ 
   onLossTriggered, 
   overrideActiveIntervention,
-  onClearIntervention 
+  onClearIntervention,
+  focusMode,
+  hideDevLogs = true
 }: InteractiveAppProps) {
   // --- STATE ---
   const [user, setUser] = useState<UserProfile | null>(() => {
@@ -948,10 +952,23 @@ export default function InteractiveApp({
     return localStorage.getItem('trademind_view_mode') !== 'pro';
   });
 
+  const effectiveSimpleMode = focusMode !== undefined ? focusMode : isSimpleDashboardMode;
+
+  useEffect(() => {
+    const onModeChanged = (e: any) => {
+      if (typeof e.detail === 'boolean') {
+        setIsSimpleDashboardMode(e.detail);
+      }
+    };
+    window.addEventListener('trademind-view-mode-changed', onModeChanged);
+    return () => window.removeEventListener('trademind-view-mode-changed', onModeChanged);
+  }, []);
+
   const toggleDashboardMode = () => {
     setIsSimpleDashboardMode(prev => {
       const next = !prev;
       localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
+      window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: next }));
       return next;
     });
   };
@@ -983,6 +1000,10 @@ export default function InteractiveApp({
   const [calendarMonth, setCalendarMonth] = useState<number>(() => new Date().getMonth());
   const [calendarYear, setCalendarYear] = useState<number>(() => new Date().getFullYear());
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+
+  // --- DASHBOARD PHASING & JOURNAL FILTER STATES ---
+  const [dashboardPhase, setDashboardPhase] = useState<'all' | 'prep' | 'execution' | 'review'>('all');
+  const [journalFilter, setJournalFilter] = useState<'ALL' | 'WINS' | 'LOSSES' | 'RULE_BREAKS'>('ALL');
 
   // --- PROGRESSIVE DISCLOSURE & ONE-TAP QUICK TRADE STATES ---
   const [showSentimentAdvisory, setShowSentimentAdvisory] = useState<boolean>(false);
@@ -1460,8 +1481,22 @@ export default function InteractiveApp({
       fetchFngData(true);
       fetchMacroTelemetry();
     };
+    const handleOpenCommandPalette = () => {
+      setShowCommandPalace(true);
+    };
+    const handleSoundToggled = (e: any) => {
+      if (typeof e.detail === 'boolean') {
+        setSoundEnabled(e.detail);
+      }
+    };
     window.addEventListener('the-intel-refresh-all', handleGlobalRefresh);
-    return () => window.removeEventListener('the-intel-refresh-all', handleGlobalRefresh);
+    window.addEventListener('the-intel-open-command-palette', handleOpenCommandPalette);
+    window.addEventListener('trademind-sound-toggled', handleSoundToggled);
+    return () => {
+      window.removeEventListener('the-intel-refresh-all', handleGlobalRefresh);
+      window.removeEventListener('the-intel-open-command-palette', handleOpenCommandPalette);
+      window.removeEventListener('trademind-sound-toggled', handleSoundToggled);
+    };
   }, []);
 
   // --- CAPACITOR LOCAL NOTIFICATION ALIGNER ---
@@ -3081,6 +3116,59 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     ]);
   };
 
+  const handleExpressCheckIn = (preset: { label: string; score: number; sleep: number; hours: number; stress: number; urge: number }) => {
+    triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
+    const todayStr = new Date().toISOString().split('T')[0];
+    const newCheckIn: CheckIn = {
+      id: 'c_exp_' + Math.random().toString(36).substr(2, 9),
+      userId: user?.userId || 'u_guest',
+      date: todayStr,
+      sleepQuality: preset.sleep,
+      sleepHours: preset.hours,
+      stressLevel: preset.stress,
+      urgeToTrade: preset.urge,
+      readinessScore: preset.score,
+      statusColor: preset.score >= 80 ? 'Green' : preset.score >= 60 ? 'Yellow' : 'Red',
+      explanation: `Express Check-In: ${preset.label} (${preset.score}% readiness)`,
+      timestamp: new Date().toISOString()
+    };
+
+    setCheckIns(prev => [newCheckIn, ...prev.filter(c => c.date !== todayStr)]);
+    setCalculatedTodayCheckIn(newCheckIn);
+    setTradeSuccessToast(`Express Check-In recorded: ${preset.label} (${preset.score}% Readiness)`);
+    setTimeout(() => setTradeSuccessToast(null), 3500);
+  };
+
+  const handleExportJournalCSV = () => {
+    if (trades.length === 0) {
+      setTradeSuccessToast("No trades logged yet to export.");
+      setTimeout(() => setTradeSuccessToast(null), 3000);
+      return;
+    }
+    const headers = ['Date', 'Asset', 'Direction', 'ProfitLoss', 'RiskReward', 'RuleFollowed', 'EmotionBefore', 'EmotionAfter', 'Notes'];
+    const rows = trades.map(t => [
+      `"${t.createdAt || ''}"`,
+      `"${t.asset || ''}"`,
+      `"${t.direction || ''}"`,
+      t.profitLoss ?? 0,
+      `"${t.riskReward || ''}"`,
+      t.ruleFollowed ? 'Yes' : 'No',
+      `"${t.emotionBefore || ''}"`,
+      `"${t.emotionAfter || ''}"`,
+      `"${(t.notes || '').replace(/"/g, '""')}"`
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `the_intel_journal_export_${new Date().toISOString().split('T')[0]}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTradeSuccessToast(`Exported ${trades.length} trades to CSV file.`);
+    setTimeout(() => setTradeSuccessToast(null), 3500);
+  };
+
   const [critiqueLoadingId, setCritiqueLoadingId] = useState<string | null>(null);
   const [critiqueErrors, setCritiqueErrors] = useState<Record<string, string>>({});
 
@@ -3722,7 +3810,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
             <button 
               onClick={() => {
-                alert("Security code dispatched to your simulated mailbox.");
+                setTradeSuccessToast("Security code dispatched to your registered email address.");
+                setTimeout(() => setTradeSuccessToast(null), 4000);
                 setAuthScreen('login');
               }}
               className="w-full bg-brand-green hover:bg-brand-green/90 text-black font-bold py-2.5 px-4 rounded-xl text-xs transition duration-200 cursor-pointer active:scale-95"
@@ -4536,16 +4625,18 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <button 
                   onClick={() => {
-                    alert("Acknowledge. Proceeding to cooldown verification.");
+                    setTradeSuccessToast("Rational setup acknowledged. Commencing brief cool-down to reset focus.");
+                    setTimeout(() => setTradeSuccessToast(null), 3500);
                     startCooldownTimer(15);
                   }}
-                  className="bg-red-500 hover:bg-red-400 text-slate-950 font-bold py-2 rounded-lg text-xs transition duration-150 cursor-pointer"
+                  className="bg-brand-green hover:bg-brand-green/90 text-slate-950 font-bold py-2 rounded-lg text-xs transition duration-150 cursor-pointer"
                 >
                   Yes
                 </button>
                 <button 
                   onClick={() => {
-                    alert("Acknowledge. This indicates impulse biases. Starting cool-down immediately to defend capital.");
+                    setTradeSuccessToast("Impulse bias acknowledged. Mindful sanctuary activated to protect capital.");
+                    setTimeout(() => setTradeSuccessToast(null), 3500);
                     startCooldownTimer(15);
                   }}
                   className="bg-black/40 hover:bg-white/5 text-slate-200 py-2 rounded-lg text-xs border border-border-color transition duration-150 cursor-pointer"
@@ -4635,9 +4726,10 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 <button 
                   onClick={() => {
                     setCooldownRemaining(5);
-                    alert("Cooldown set to 5 seconds for review testing.");
+                    setTradeSuccessToast("Developer override: Cooldown set to 5 seconds.");
+                    setTimeout(() => setTradeSuccessToast(null), 3000);
                   }}
-                  className="text-amber-400 font-bold underline hover:text-amber-300"
+                  className="text-amber-400 font-bold underline hover:text-amber-300 cursor-pointer"
                 >
                   Fast Finish (5s)
                 </button>
@@ -4649,7 +4741,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
         {interventionStep === 'journal_thoughts' && (
           <div className="my-auto py-4 z-10 space-y-3">
-            <span className="text-[10px] font-mono text-red-500 uppercase tracking-widest font-semibold">JOURNAL WRITING & REFLECTION</span>
+            <span className="text-[10px] font-mono text-brand-green uppercase tracking-widest font-semibold">JOURNAL WRITING & REFLECTION</span>
             <h2 className="text-sm font-semibold text-white font-sans">Journal Your Immediate Thoughts</h2>
             <p className="text-[10px] text-slate-355 leading-relaxed">
               Briefly write down what you were feeling before and after this session. Putting thoughts into words helps process emotions and reinforces trading discipline.
@@ -4658,11 +4750,12 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               value={interventionJournal}
               onChange={e => setInterventionJournal(e.target.value)}
               placeholder="I took this trade out of FOMO because missing the European open rally felt bad. I violated risk size limits..."
-              className="w-full bg-black/40 border border-border-color rounded-xl p-3 text-xs text-white h-28 focus:outline-none focus:border-red-500/40"
+              className="w-full bg-black/40 border border-border-color rounded-xl p-3 text-xs text-white h-28 focus:outline-none focus:border-brand-green/40"
             />
             <button 
               onClick={() => {
-                alert("Thoughts saved successfully. Returning to safety baseline.");
+                setTradeSuccessToast("Thoughts recorded in journal. Psychological baseline restored.");
+                setTimeout(() => setTradeSuccessToast(null), 3500);
                 onClearIntervention();
                 setInterventionStep('prompt');
                 setActiveTab('dashboard');
@@ -4949,14 +5042,14 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   type="button"
                   onClick={toggleDashboardMode}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer border ${
-                    isSimpleDashboardMode
+                    effectiveSimpleMode
                       ? 'bg-[#7C4DFF]/15 text-[#B388FF] border-[#7C4DFF]/30 hover:bg-[#7C4DFF]/25'
                       : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
                   }`}
-                  title={isSimpleDashboardMode ? "Switch to Pro Terminal Mode" : "Switch to Simple Focus View"}
+                  title={effectiveSimpleMode ? "Switch to Pro Terminal Mode" : "Switch to Simple Focus View"}
                 >
                   <Sliders className="w-3 h-3" />
-                  <span>{isSimpleDashboardMode ? 'Simple View' : 'Pro View'}</span>
+                  <span>{effectiveSimpleMode ? 'Simple View' : 'Pro View'}</span>
                 </button>
 
                 {appLockCode && (
@@ -4974,20 +5067,49 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               </div>
             </div>
 
-            {/* ⚡ TODAY'S HIGH-CONVICTION TRADE IDEA AT A GLANCE */}
-            <TradeIdeaGlanceCard
-              isSimpleMode={isSimpleDashboardMode}
-              onToggleMode={toggleDashboardMode}
-              onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
-              liveContext={liveMacroTelemetry}
-              onLogTrade={(setup) => handleQuickRepeatAsset(setup.asset, setup.direction as 'Buy' | 'Sell', setup.riskReward, setup.notes)}
-              onSwitchToPro={() => {
-                if (isSimpleDashboardMode) toggleDashboardMode();
-              }}
-            />
+            {/* 3-PHASE SESSION TABS: Focus on Prep, Execution, Review, or All */}
+            <div className="flex items-center gap-1 p-1 bg-black/40 rounded-xl border border-white/[0.06] text-xs font-mono">
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'prep', label: '☀️ Prep' },
+                { id: 'execution', label: '⚡ Execution' },
+                { id: 'review', label: '🌙 Review' }
+              ].map((phase) => (
+                <button
+                  key={phase.id}
+                  type="button"
+                  onClick={() => {
+                    triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
+                    setDashboardPhase(phase.id as any);
+                  }}
+                  className={`flex-1 py-1.5 px-2 rounded-lg font-bold text-center transition cursor-pointer text-[11px] whitespace-nowrap ${
+                    dashboardPhase === phase.id
+                      ? 'bg-brand-green text-slate-950 shadow-[0_2px_8px_rgba(34,197,94,0.25)]'
+                      : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {phase.label}
+                </button>
+              ))}
+            </div>
 
-            {/* Today's Readiness Score Badge — Primary Daily Workflow Hub (Check-In → Readiness → Log Trade) */}
-            <div className="bg-gradient-to-br from-card-bg/90 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden shadow-[0_4px_30px_rgba(0,0,0,0.3)] space-y-3.5">
+            {/* ⚡ TODAY'S HIGH-CONVICTION TRADE IDEA AT A GLANCE (Prep & Execution) */}
+            {(dashboardPhase === 'all' || dashboardPhase === 'prep' || dashboardPhase === 'execution') && (
+              <TradeIdeaGlanceCard
+                isSimpleMode={effectiveSimpleMode}
+                onToggleMode={toggleDashboardMode}
+                onOpenCheatSheet={() => setIsCheatSheetOpen(true)}
+                liveContext={liveMacroTelemetry}
+                onLogTrade={(setup) => handleQuickRepeatAsset(setup.asset, setup.direction as 'Buy' | 'Sell', setup.riskReward, setup.notes)}
+                onSwitchToPro={() => {
+                  if (effectiveSimpleMode) toggleDashboardMode();
+                }}
+              />
+            )}
+
+            {/* Today's Readiness Score Badge — Primary Daily Workflow Hub (Prep & All) */}
+            {(dashboardPhase === 'all' || dashboardPhase === 'prep') && (
+              <div className="bg-gradient-to-br from-card-bg/90 to-[#161B22] border border-white/[0.05] rounded-2xl p-4 relative overflow-hidden shadow-[0_4px_30px_rgba(0,0,0,0.3)] space-y-3.5">
               <div className="absolute top-0 right-0 w-36 h-36 bg-[radial-gradient(ellipse_at_top_right,rgba(34,197,94,0.08)_0%,transparent_75%)] pointer-events-none" />
               <div className="absolute bottom-0 left-0 w-24 h-24 bg-[radial-gradient(circle_at_bottom_left,rgba(56,189,248,0.03)_0%,transparent_70%)] pointer-events-none" />
               
@@ -5102,38 +5224,89 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   </div>
                 </div>
               ) : (
-                <div className="p-3.5 bg-black/40 rounded-xl border border-white/[0.04] flex flex-col items-center justify-center text-center space-y-2.5">
-                  <div className="w-8 h-8 rounded-full bg-amber-400/10 border border-amber-400/20 flex items-center justify-center text-amber-400">
-                    <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  </div>
-                  <p className="text-[10.5px] text-slate-350 leading-relaxed max-w-xs font-sans font-medium">
-                    Step 1: Complete your pre-session psychological check-in to unlock your readiness score before logging trades.
-                  </p>
-                  <div className="flex items-center gap-2 w-full sm:w-auto justify-center">
-                    <button 
-                      onClick={() => setActiveTab('checkin')}
-                      className="bg-brand-green hover:bg-brand-green/95 text-slate-950 text-xs font-bold py-2 px-4 rounded-lg cursor-pointer active:scale-95 transition-all shadow-[0_3px_12px_rgba(34,197,94,0.2)] font-sans flex items-center gap-1.5"
-                    >
-                      <span>1. Start Mental Check-In</span>
-                      <ArrowRight className="w-3 h-3 text-slate-950" />
-                    </button>
+                <div className="p-3.5 bg-black/40 rounded-xl border border-white/[0.05] space-y-3 font-sans">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-6 h-6 rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                        <Zap className="w-3.5 h-3.5" />
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-white uppercase tracking-wider font-mono">5-Second Express Check-in</span>
+                        <p className="text-[9.5px] text-slate-400">Tap your current state for instant baseline calibration:</p>
+                      </div>
+                    </div>
                     <button
-                      onClick={() => setPlusTradeDrawerOpen(true)}
-                      className="bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-slate-200 text-xs font-semibold py-2 px-3.5 rounded-lg cursor-pointer active:scale-95 transition-all font-sans flex items-center gap-1"
+                      type="button"
+                      onClick={() => setActiveTab('checkin')}
+                      className="text-[10px] text-brand-green hover:underline font-mono font-bold flex items-center gap-1 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5 text-[#B388FF]" />
-                      <span>Log Trade</span>
+                      Full Form <ArrowRight className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-left">
+                    <button
+                      type="button"
+                      onClick={() => handleExpressCheckIn({ label: 'Prime Flow', score: 94, sleep: 5, hours: 8, stress: 1, urge: 2 })}
+                      className="p-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition active:scale-95 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-sm">⚡</span>
+                        <span className="text-[10px] font-bold text-emerald-400">94%</span>
+                      </div>
+                      <div className="text-[11px] font-bold text-white group-hover:text-emerald-300">Prime Flow</div>
+                      <div className="text-[9px] text-slate-400">High focus, well-rested</div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleExpressCheckIn({ label: 'Steady Focus', score: 82, sleep: 4, hours: 7, stress: 3, urge: 3 })}
+                      className="p-2.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/25 transition active:scale-95 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-sm">🎯</span>
+                        <span className="text-[10px] font-bold text-blue-400">82%</span>
+                      </div>
+                      <div className="text-[11px] font-bold text-white group-hover:text-blue-300">Steady Focus</div>
+                      <div className="text-[9px] text-slate-400">Normal calm state</div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleExpressCheckIn({ label: 'Mild Fatigue', score: 65, sleep: 3, hours: 5.5, stress: 5, urge: 5 })}
+                      className="p-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 transition active:scale-95 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-sm">☕</span>
+                        <span className="text-[10px] font-bold text-amber-400">65%</span>
+                      </div>
+                      <div className="text-[11px] font-bold text-white group-hover:text-amber-300">Mild Fatigue</div>
+                      <div className="text-[9px] text-slate-400">Half-size sizing advised</div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleExpressCheckIn({ label: 'Stressed / Tilt', score: 38, sleep: 2, hours: 4, stress: 8, urge: 8 })}
+                      className="p-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 transition active:scale-95 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-sm">🛡️</span>
+                        <span className="text-[10px] font-bold text-red-400">38%</span>
+                      </div>
+                      <div className="text-[11px] font-bold text-white group-hover:text-red-300">Stressed / Tilt</div>
+                      <div className="text-[9px] text-slate-400">Shield lockout advised</div>
                     </button>
                   </div>
                 </div>
               )}
             </div>
+            )}
 
             {/* PROGRESSIVE DISCLOSURE: Simple Focus View vs. Pro Terminal */}
-            {isSimpleDashboardMode ? (
+            {effectiveSimpleMode ? (
               <div className="space-y-3.5 animate-fade-in font-sans">
-                {/* Today's Trade Activity & Execution Card */}
-                {(() => {
+                {/* Today's Trade Activity & Execution Card (Execution & Review) */}
+                {(dashboardPhase === 'all' || dashboardPhase === 'execution' || dashboardPhase === 'review') && (() => {
                   const todayStr = new Date().toISOString().split('T')[0];
                   const todayTrades = trades.filter(t => t.createdAt.startsWith(todayStr) || t.createdAt.split('T')[0] === todayStr);
                   const netTodayPnl = todayTrades.reduce((acc, t) => acc + (t.profitLoss || 0), 0);
@@ -5262,8 +5435,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             ) : (
               /* PRO MODE VIEW: Shows Sentiment Companion, Custom Segment Controls, Guard Console, BCI rings, MT4/5 blocker, and Calendar */
               <>
-                {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure */}
-                <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
+                {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure (Prep & All) */}
+                {(dashboardPhase === 'all' || dashboardPhase === 'prep') && (
+                  <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
               <div className="flex justify-between items-center pb-2 border-b border-border-color">
                 <div className="flex items-center gap-2">
                   <TrendingUp className="w-4 h-4 text-brand-green" />
@@ -5367,6 +5541,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </div>
               )}
             </div>
+                )}
 
             {/* Custom Interactive Tab Segment Controls */}
             <div className="flex bg-[#161B22] p-1 rounded-xl border border-white/[0.04] gap-1 shadow-inner">
@@ -6084,7 +6259,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
         {activeTab === 'journal' && (
           <div id="journal-tab" className="space-y-4 animate-fade-in font-sans pb-10">
-            {/* Header with Streak indicator */}
+            {/* Header with Streak indicator & CSV Export */}
             <div className="flex items-center justify-between pb-1 border-b border-border-color">
               <div className="space-y-0.5">
                 <h2 className="text-base font-extrabold text-white tracking-tight flex items-center gap-1.5 font-sans">
@@ -6092,11 +6267,23 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </h2>
               </div>
               
-              <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full">
-                <Flame className="w-3.5 h-3.5 text-amber-500 animate-pulse stroke-[2.5]" />
-                <span className="text-[10px] font-mono font-bold text-amber-400">
-                  {calculateStreak()}/10
-                </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportJournalCSV}
+                  className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-300 hover:text-white text-[11px] font-mono font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                  title="Export entire trade log as CSV file"
+                >
+                  <Download className="w-3 h-3 text-brand-green" />
+                  <span>Export CSV</span>
+                </button>
+
+                <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full">
+                  <Flame className="w-3.5 h-3.5 text-amber-500 animate-pulse stroke-[2.5]" />
+                  <span className="text-[10px] font-mono font-bold text-amber-400">
+                    {calculateStreak()}/10
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -6126,6 +6313,32 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 <Search className="w-3.5 h-3.5" />
                 <span>All-Time Log Search</span>
               </button>
+            </div>
+
+            {/* 1-Tap Filter Pills: All, Wins, Losses, Rule Breaks */}
+            <div className="flex items-center gap-1 p-1 bg-black/40 rounded-xl border border-white/[0.05] text-xs font-mono">
+              {[
+                { id: 'ALL', label: 'All Trades' },
+                { id: 'WINS', label: 'Wins' },
+                { id: 'LOSSES', label: 'Losses' },
+                { id: 'RULE_BREAKS', label: 'Rule Breaks' }
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
+                    setJournalFilter(f.id as any);
+                  }}
+                  className={`flex-1 py-1 px-2 rounded-lg text-center font-bold text-[10px] transition cursor-pointer whitespace-nowrap ${
+                    journalFilter === f.id
+                      ? 'bg-brand-green text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
 
             {journalViewMode === 'calendar' ? (
@@ -6405,7 +6618,11 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             {(() => {
               const selectedDayTrades = trades.filter(t => {
                 const tradeLocalDate = getLocalDateString(new Date(t.createdAt));
-                return tradeLocalDate === selectedJournalDate;
+                if (tradeLocalDate !== selectedJournalDate) return false;
+                if (journalFilter === 'WINS') return t.profitLoss > 0;
+                if (journalFilter === 'LOSSES') return t.profitLoss < 0;
+                if (journalFilter === 'RULE_BREAKS') return !t.ruleFollowed;
+                return true;
               });
 
               return (
@@ -9370,6 +9587,52 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               </h2>
             </div>
 
+            {/* 🛡️ PROACTIVE DISCIPLINE & RULE VALIDATION BANNER */}
+            {(() => {
+              const todayStr = new Date().toISOString().split('T')[0];
+              const todayTrades = trades.filter(t => t.createdAt.startsWith(todayStr) || t.createdAt.split('T')[0] === todayStr);
+              const todayCount = todayTrades.length;
+              const netTodayPnl = todayTrades.reduce((acc, t) => acc + (t.profitLoss || 0), 0);
+              const isOvertradingRisk = todayCount >= maxDailyTradesLimit;
+              const isLossLimitRisk = netTodayPnl < 0 && Math.abs(netTodayPnl) >= maxLossRuleLimit;
+              const todayCheck = checkIns.find(c => c.date === todayStr);
+              const isReadinessLow = todayCheck && todayCheck.readinessScore < 60;
+
+              return (
+                <div className={`p-3 rounded-xl border text-xs font-mono space-y-1.5 transition-all ${
+                  isOvertradingRisk || isLossLimitRisk
+                    ? 'bg-red-500/10 border-red-500/25 text-red-300'
+                    : isReadinessLow
+                    ? 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+                    : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                }`}>
+                  <div className="flex items-center justify-between font-bold text-[10.5px]">
+                    <div className="flex items-center gap-1.5">
+                      <Shield className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isOvertradingRisk
+                          ? `⚠️ Daily Trade Limit Reached (${todayCount}/${maxDailyTradesLimit})`
+                          : isLossLimitRisk
+                          ? `🛑 Daily Loss Limit Reached (-${formatCurrencySymbol()}${Math.abs(Math.round(netTodayPnl))} / max -${formatCurrencySymbol()}${maxLossRuleLimit})`
+                          : isReadinessLow
+                          ? `⚡ Readiness Caution (${todayCheck?.readinessScore}% score)`
+                          : `✓ Risk Guard Invariants Satisfied (${todayCount}/${maxDailyTradesLimit} Trades)`}
+                      </span>
+                    </div>
+                    <span className="text-[9px] uppercase tracking-wider opacity-80">
+                      {isOvertradingRisk || isLossLimitRisk ? 'Lock Armed' : 'Clear to Trade'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[9.5px] opacity-90 font-sans">
+                    <span>• Trades Today: <strong className="font-mono text-white">{todayCount} / {maxDailyTradesLimit}</strong></span>
+                    <span>• Net PnL: <strong className={`font-mono ${netTodayPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{netTodayPnl >= 0 ? '+' : ''}{formatCurrencySymbol()}{Math.round(netTodayPnl)}</strong></span>
+                    <span>• Max Loss Cap: <strong className="font-mono text-white">-{formatCurrencySymbol()}{maxLossRuleLimit}</strong></span>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Row: Direction Selection */}
             <div className="space-y-1.5 text-left">
               <label className="text-[9px] font-mono uppercase text-slate-400 font-bold block">Trade Direction</label>
@@ -9863,9 +10126,10 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   onClick={() => {
                     const code = mqlPlatform === 'mql5' ? getMql5Code() : getMql4Code();
                     navigator.clipboard.writeText(code);
-                    alert("MQL script code copied to clipboard!");
+                    setTradeSuccessToast("MQL guard script copied to clipboard!");
+                    setTimeout(() => setTradeSuccessToast(null), 3500);
                   }}
-                  className="text-amber-400 font-bold underline hover:text-amber-300"
+                  className="text-amber-400 font-bold underline hover:text-amber-300 cursor-pointer"
                 >
                   Copy Script
                 </button>

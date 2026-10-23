@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import InteractiveApp from './components/InteractiveApp';
 import { MacroNewsEventDashboard } from './components/MacroNewsEventDashboard';
 import { Trade, UserProfile } from './types';
-import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw } from 'lucide-react';
+import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw, Volume2, VolumeX, Search, BookOpen, Sliders, Sparkles } from 'lucide-react';
+import { DisplaySettingsModal, DisplayPreferences } from './components/DisplaySettingsModal';
 
 export default function App() {
   const [lossCounterIntervention, setLossCounterIntervention] = useState<Trade | null>(null);
@@ -10,6 +11,35 @@ export default function App() {
   const [toastNotification, setToastNotification] = useState<string | null>(null);
   const [macroLockNotice, setMacroLockNotice] = useState<string | null>(null);
   const [isGlobalSyncing, setIsGlobalSyncing] = useState<boolean>(false);
+  const [isDisplaySettingsOpen, setIsDisplaySettingsOpen] = useState<boolean>(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('trademind_sound') !== 'false';
+  });
+
+  const [displayPreferences, setDisplayPreferences] = useState<DisplayPreferences>(() => {
+    try {
+      const raw = localStorage.getItem('trademind_display_prefs');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          isFocusMode: parsed.isFocusMode ?? true,
+          showMarketTicker: parsed.showMarketTicker ?? false,
+          onlyHighImpactEvents: parsed.onlyHighImpactEvents ?? true,
+          hideDevLogs: parsed.hideDevLogs ?? true,
+          soundEnabled: parsed.soundEnabled ?? (localStorage.getItem('trademind_sound') !== 'false')
+        };
+      }
+    } catch {}
+    // Serene default: Focus Mode ON, 8-box ticker collapsed, only high-impact catalysts
+    return {
+      isFocusMode: true,
+      showMarketTicker: false,
+      onlyHighImpactEvents: true,
+      hideDevLogs: true,
+      soundEnabled: localStorage.getItem('trademind_sound') !== 'false'
+    };
+  });
+
   const [lastGlobalSync, setLastGlobalSync] = useState<string>(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   );
@@ -116,6 +146,64 @@ export default function App() {
 
   const isGuestProfile = !activeProfile || activeProfile.userId === 'u_guest' || activeProfile.userId === 'u1';
 
+  const handleToggleSound = () => {
+    setSoundEnabled(prev => {
+      const next = !prev;
+      localStorage.setItem('trademind_sound', String(next));
+      window.dispatchEvent(new CustomEvent('trademind-sound-toggled', { detail: next }));
+      return next;
+    });
+  };
+
+  const handleUpdateDisplayPreferences = (updates: Partial<DisplayPreferences>) => {
+    setDisplayPreferences(prev => {
+      const next = { ...prev, ...updates };
+      localStorage.setItem('trademind_display_prefs', JSON.stringify(next));
+      if (updates.soundEnabled !== undefined) {
+        localStorage.setItem('trademind_sound', String(updates.soundEnabled));
+        setSoundEnabled(updates.soundEnabled);
+      }
+      if (updates.isFocusMode !== undefined) {
+        localStorage.setItem('trademind_view_mode', updates.isFocusMode ? 'simple' : 'pro');
+        window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: updates.isFocusMode }));
+      }
+      return next;
+    });
+  };
+
+  const handleToggleFocusMode = () => {
+    const nextMode = !displayPreferences.isFocusMode;
+    handleUpdateDisplayPreferences({
+      isFocusMode: nextMode,
+      showMarketTicker: nextMode ? false : true
+    });
+    setToastNotification(
+      nextMode
+        ? "🍃 Focus Mode active: Clean, serene view with essential data only"
+        : "📊 Pro Terminal active: Full multi-asset telemetry and deep analytics"
+    );
+    setTimeout(() => setToastNotification(null), 3500);
+  };
+
+  const handleResetDisplayDefaults = () => {
+    handleUpdateDisplayPreferences({
+      isFocusMode: true,
+      showMarketTicker: false,
+      onlyHighImpactEvents: true,
+      hideDevLogs: true,
+      soundEnabled: true
+    });
+    setToastNotification("Display reset to clean Focus Mode defaults.");
+    setTimeout(() => setToastNotification(null), 3000);
+  };
+
+  const handleOpenCommandPalette = () => {
+    window.dispatchEvent(new CustomEvent('the-intel-open-command-palette'));
+    if (workspaceMode !== 'behavioral_guard') {
+      setWorkspaceMode('behavioral_guard');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col antialiased selection:bg-[#7C4DFF]/25 selection:text-white relative overflow-x-hidden">
       {/* Ambient Top Radial Glow for Seamless Depth */}
@@ -135,8 +223,52 @@ export default function App() {
               </span>
             </div>
 
-            {/* Mobile-Only Refresh + Profile Trigger */}
+            {/* Mobile-Only Quick Action Triggers */}
             <div className="flex sm:hidden items-center gap-1.5">
+              {/* Quick Focus Mode Switch */}
+              <button
+                type="button"
+                onClick={handleToggleFocusMode}
+                className={`p-1.5 rounded-lg border text-xs transition cursor-pointer ${
+                  displayPreferences.isFocusMode
+                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                    : 'bg-[#7C4DFF]/15 border-[#7C4DFF]/30 text-[#D8B4FE]'
+                }`}
+                title={displayPreferences.isFocusMode ? "Switch to Pro Terminal" : "Switch to Focus View"}
+              >
+                <span>{displayPreferences.isFocusMode ? '🍃' : '📊'}</span>
+              </button>
+
+              {/* Display & Declutter Settings Modal Trigger */}
+              <button
+                type="button"
+                onClick={() => setIsDisplaySettingsOpen(true)}
+                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
+                title="Display & Declutter Settings"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Quick Search / Command trigger */}
+              <button
+                type="button"
+                onClick={handleOpenCommandPalette}
+                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition"
+                title="Search & Quick Actions (⌘K)"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Quick Audio Mute */}
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition"
+                title={soundEnabled ? "Mute Application Sound" : "Unmute Sound"}
+              >
+                {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+              </button>
+
               <button
                 type="button"
                 onClick={handleGlobalRefreshAll}
@@ -202,8 +334,80 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Desktop Live Sync + Account Action */}
-          <div className="hidden sm:flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Desktop Live Sync, Cross-Workspace Quick Pill, Audio Toggle & Account */}
+          <div className="hidden sm:flex items-center gap-2 shrink-0">
+            {/* Focus Mode vs Pro Terminal Mode Pill */}
+            <button
+              type="button"
+              onClick={handleToggleFocusMode}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                displayPreferences.isFocusMode
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300'
+                  : 'bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border-[#7C4DFF]/30 text-[#D8B4FE]'
+              }`}
+              title={displayPreferences.isFocusMode ? "Switch to Full Pro Terminal" : "Switch to Clean Focus View"}
+            >
+              <span>{displayPreferences.isFocusMode ? '🍃 Focus View' : '📊 Pro Terminal'}</span>
+            </button>
+
+            {/* Display & Declutter Settings */}
+            <button
+              type="button"
+              onClick={() => setIsDisplaySettingsOpen(true)}
+              className="p-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-slate-300 hover:text-white transition cursor-pointer"
+              title="Display & Declutter Settings"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Quick Command Palette Button */}
+            <button
+              type="button"
+              onClick={handleOpenCommandPalette}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-xs text-slate-300 hover:text-white transition cursor-pointer"
+              title="Quick Search & Actions (⌘K)"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <span className="text-[10px] font-mono bg-white/10 px-1.5 py-0.2 rounded text-slate-300 font-bold">⌘K</span>
+            </button>
+
+            {/* Quick Sound/Mute Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              className="p-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-slate-300 hover:text-white transition cursor-pointer"
+              title={soundEnabled ? "Mute App Sound FX" : "Unmute Sound FX"}
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {/* Cross-Workspace Seamless Bridge Pill */}
+            {workspaceMode === 'macro_terminal' ? (
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('behavioral_guard')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/30 text-xs font-semibold text-[#D8B4FE] hover:text-white transition cursor-pointer"
+                title="Jump directly to Active Journal & Risk Guard"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#B388FF]" />
+                <span>Trade Journal →</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('macro_terminal')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-xs font-semibold text-emerald-300 hover:text-white transition cursor-pointer"
+                title="Jump directly to Macro Economic Calendar"
+              >
+                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Macro Feed →</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleGlobalRefreshAll}
@@ -212,7 +416,7 @@ export default function App() {
               title={`Force-refresh all live feeds (Last synced ${lastGlobalSync})`}
             >
               <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isGlobalSyncing ? 'animate-spin' : ''}`} />
-              <span>{isGlobalSyncing ? 'Refreshing...' : 'Refresh Live Data'}</span>
+              <span>{isGlobalSyncing ? 'Refreshing...' : 'Refresh'}</span>
             </button>
 
             {activeProfile && !isGuestProfile ? (
@@ -272,6 +476,8 @@ export default function App() {
             <MacroNewsEventDashboard
               onLogMacroTrade={handleLogMacroTrade}
               onTriggerTerminalLock={handleTriggerTerminalLock}
+              displayPreferences={displayPreferences}
+              onUpdateDisplayPreferences={handleUpdateDisplayPreferences}
             />
           </div>
         ) : (
@@ -280,9 +486,20 @@ export default function App() {
             onLossTriggered={handleLossTriggered}
             overrideActiveIntervention={lossCounterIntervention}
             onClearIntervention={handleClearIntervention}
+            focusMode={displayPreferences.isFocusMode}
+            hideDevLogs={displayPreferences.hideDevLogs}
           />
         )}
       </main>
+
+      {/* Declutter & Visual Density Settings Modal */}
+      <DisplaySettingsModal
+        isOpen={isDisplaySettingsOpen}
+        onClose={() => setIsDisplaySettingsOpen(false)}
+        preferences={displayPreferences}
+        onUpdatePreferences={handleUpdateDisplayPreferences}
+        onResetToDefaults={handleResetDisplayDefaults}
+      />
     </div>
   );
 }

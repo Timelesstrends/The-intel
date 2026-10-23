@@ -20,7 +20,9 @@ import {
   Compass,
   X,
   Filter,
-  CalendarDays
+  CalendarDays,
+  Loader2,
+  Sparkles
 } from 'lucide-react';
 import {
   INITIAL_MACRO_EVENTS,
@@ -35,6 +37,7 @@ import { getApiUrl } from '../lib/api';
 import { getInitialSynthesizedLiveFeed } from '../lib/fallbacks';
 import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
+import { DisplayPreferences } from './DisplaySettingsModal';
 
 function getTodayDateStr(): string {
   const d = new Date();
@@ -115,12 +118,17 @@ interface MacroNewsEventDashboardProps {
     riskReward: string;
   }) => void;
   onTriggerTerminalLock?: (minutes: number, reason: string) => void;
+  displayPreferences?: DisplayPreferences;
+  onUpdateDisplayPreferences?: (updates: Partial<DisplayPreferences>) => void;
 }
 
 export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = ({
   onLogMacroTrade,
-  onTriggerTerminalLock
+  onTriggerTerminalLock,
+  displayPreferences,
+  onUpdateDisplayPreferences
 }) => {
+  const [showFullTickerLocal, setShowFullTickerLocal] = useState<boolean>(false);
   const [events, setEvents] = useState<MacroNewsEvent[]>(() => {
     try {
       // Remove stale v2 cache that held old placeholder numbers
@@ -206,12 +214,20 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   });
   const [isCheatSheetOpen, setIsCheatSheetOpen] = useState<boolean>(false);
 
+  const isFocusMode = displayPreferences ? displayPreferences.isFocusMode : isSimpleMode;
+  const showMarketTicker = displayPreferences ? displayPreferences.showMarketTicker : (showFullTickerLocal || !isFocusMode);
+  const onlyHighImpact = displayPreferences ? displayPreferences.onlyHighImpactEvents : false;
+
   const toggleViewMode = () => {
-    setIsSimpleMode((prev) => {
-      const next = !prev;
-      localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
-      return next;
-    });
+    if (onUpdateDisplayPreferences) {
+      onUpdateDisplayPreferences({ isFocusMode: !isFocusMode });
+    } else {
+      setIsSimpleMode((prev) => {
+        const next = !prev;
+        localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
+        return next;
+      });
+    }
   };
 
   // What-If Live Release Simulator override
@@ -611,6 +627,9 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   }, [autoPollEnabled]);
 
   const handleGenerateDeskBrief = async () => {
+    setIsGeneratingBrief(true);
+    setDeskBrief('');
+    const startTime = Date.now();
     try {
       let brief = '';
       try {
@@ -642,6 +661,13 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
       if (!brief) {
         brief = `Institutional Macro Desk Brief: ${selectedEvent.title}\n\n• Core Print: Actual ${analysis.effectiveActual ?? 'Pending'}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit} consensus (prior: ${selectedEvent.previous}${selectedEvent.unit}).\n• Macro Signal: ${analysis.underlyingSignal} with net Macro Score of ${analysis.totalScore > 0 ? '+' : ''}${analysis.totalScore}/100.\n• Policy Implication: Fed bias rated ${analysis.fedBias}. ${analysis.componentSurpriseDriver ? `Key component driver: ${analysis.componentSurpriseDriver}.` : ''}\n• Cross-Asset Playbook: ${analysis.assetBiases.map(b => `${b.asset} (${b.bias})`).join(' · ')}. Execution posture: Align risk exposure with current regime volatility parameters.`;
       }
+
+      // Guarantee minimum elapsed time so user clearly sees the active background synthesis animation
+      const elapsed = Date.now() - startTime;
+      if (elapsed < 850) {
+        await new Promise((r) => setTimeout(r, 850 - elapsed));
+      }
+
       setDeskBrief(brief);
     } catch {
       // Fallback handled
@@ -763,183 +789,270 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
       {/* ===================================================================== */}
       {/* 1. TOP LIVE CROSS-MARKET CONFIRMATION & AUTO-FETCH TELEMETRY STRIP     */}
       {/* ===================================================================== */}
-      <div className="bg-gradient-to-b from-[#0E131F]/80 to-[#0B0F19]/80 backdrop-blur-xl border border-white/[0.06] rounded-2xl p-3 space-y-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-          <div className="flex items-center gap-2 text-[11px] text-slate-400 min-w-0">
+      {!showMarketTicker && isFocusMode ? (
+        <div className="bg-gradient-to-b from-[#0E131F]/90 to-[#0B0F19]/90 backdrop-blur-xl border border-white/[0.06] rounded-2xl p-3 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Cross-Market Telemetry
+              Market Pulse:
             </span>
-            <span className="text-white/15">·</span>
-            <span className="truncate text-slate-300">{feedSource}</span>
-            <span className="text-white/15 hidden sm:inline">·</span>
-            <span className="font-mono tabular-nums text-[10.5px] text-slate-500 hidden sm:inline">
-              Synced {lastFetchedAt}
-            </span>
+            <span className="text-white font-mono font-bold">Gold ${liveTelemetry.gold.after.toFixed(1)}</span>
+            <span className="text-white/20">·</span>
+            <span className="text-white font-mono font-bold">DXY {liveTelemetry.dxy.after.toFixed(2)}</span>
+            <span className="text-white/20">·</span>
+            <span className="text-white font-mono font-bold">10Y Yield {liveTelemetry.us10y.after.toFixed(2)}%</span>
+            <span className="text-white/20">·</span>
+            <span className="text-emerald-400 font-mono font-bold">Fed Cut: {liveTelemetry.fedWatch.prob25bpCut}%</span>
+            <span className="text-white/20 hidden md:inline">·</span>
+            <span className="text-slate-400 hidden md:inline">Regime: <strong className="text-white">{activeRegimeInfo.name}</strong></span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setAutoPollEnabled((p) => !p)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer whitespace-nowrap ${
-                autoPollEnabled
-                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                  : 'bg-white/[0.03] border-white/[0.07] text-slate-400'
-              }`}
+              onClick={() => {
+                if (onUpdateDisplayPreferences) {
+                  onUpdateDisplayPreferences({ showMarketTicker: true });
+                } else {
+                  setShowFullTickerLocal(true);
+                }
+              }}
+              className="text-[11px] font-semibold text-[#B388FF] hover:text-white transition cursor-pointer flex items-center gap-1"
             >
-              {autoPollEnabled ? '15s Auto-Sync: ON' : 'Auto-Sync: Paused'}
+              <span>Show 8-Asset Ticker ▾</span>
             </button>
             <button
               type="button"
               onClick={() => fetchMacroTelemetry(true)}
               disabled={isFetchingFeed}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white text-[11px] font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+              className="p-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
+              title="Refresh Live Telemetry"
             >
               <RefreshCw className={`w-3 h-3 text-[#B388FF] ${isFetchingFeed ? 'animate-spin' : ''}`} />
-              <span>{isFetchingFeed ? 'Syncing...' : 'Refresh Feed'}</span>
             </button>
           </div>
         </div>
+      ) : (
+        <div className="bg-gradient-to-b from-[#0E131F]/80 to-[#0B0F19]/80 backdrop-blur-xl border border-white/[0.06] rounded-2xl p-3 space-y-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <div className="flex items-center gap-2 text-[11px] text-slate-400 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Cross-Market Telemetry (8 Assets)
+              </span>
+              <span className="text-white/15">·</span>
+              <span className="truncate text-slate-300">{feedSource}</span>
+              <span className="text-white/15 hidden sm:inline">·</span>
+              <span className="font-mono tabular-nums text-[10.5px] text-slate-500 hidden sm:inline">
+                Synced {lastFetchedAt}
+              </span>
+            </div>
 
-        {/* Cross-Market Benchmark Grid (2Y, 10Y, Real Yield, 2s10s, DXY, Gold, Nasdaq, US30) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-          {[
-            {
-              label: 'US 2Y Yield',
-              sub: 'Fed Policy Path',
-              val: `${liveTelemetry.us2y.after.toFixed(2)}%`,
-              delta: `${liveTelemetry.us2y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us2y.changeBps} bps`,
-              up: liveTelemetry.us2y.changeBps >= 0
-            },
-            {
-              label: 'US 10Y Yield',
-              sub: 'Growth/Inflation',
-              val: `${liveTelemetry.us10y.after.toFixed(2)}%`,
-              delta: `${liveTelemetry.us10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us10y.changeBps} bps`,
-              up: liveTelemetry.us10y.changeBps >= 0
-            },
-            {
-              label: '10Y Real (TIPS)',
-              sub: 'Gold Bridge (-0.8)',
-              val: `${liveTelemetry.realYield10y.after.toFixed(2)}%`,
-              delta: `${liveTelemetry.realYield10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.realYield10y.changeBps} bps`,
-              up: liveTelemetry.realYield10y.changeBps >= 0
-            },
-            {
-              label: '2s10s Curve',
-              sub: liveTelemetry.yieldCurve2s10s.state,
-              val: `+${liveTelemetry.yieldCurve2s10s.after} bps`,
-              delta: `${liveTelemetry.yieldCurve2s10s.changeBps >= 0 ? '+' : ''}${liveTelemetry.yieldCurve2s10s.changeBps} bps`,
-              up: liveTelemetry.yieldCurve2s10s.changeBps >= 0
-            },
-            {
-              label: 'DXY Index',
-              sub: 'USD Confirmation',
-              val: liveTelemetry.dxy.after.toFixed(2),
-              delta: `${liveTelemetry.dxy.changePct >= 0 ? '+' : ''}${liveTelemetry.dxy.changePct}%`,
-              up: liveTelemetry.dxy.changePct >= 0
-            },
-            {
-              label: 'Gold (XAUUSD)',
-              sub: 'Real Yield Inverse',
-              val: `$${liveTelemetry.gold.after.toFixed(1)}`,
-              delta: `${liveTelemetry.gold.changePct >= 0 ? '+' : ''}${liveTelemetry.gold.changePct}%`,
-              up: liveTelemetry.gold.changePct >= 0
-            },
-            {
-              label: 'Nasdaq (US100)',
-              sub: 'Duration Equities',
-              val: liveTelemetry.nasdaq.after.toLocaleString(),
-              delta: `${liveTelemetry.nasdaq.changePct >= 0 ? '+' : ''}${liveTelemetry.nasdaq.changePct}%`,
-              up: liveTelemetry.nasdaq.changePct >= 0
-            },
-            {
-              label: 'US30 (Dow)',
-              sub: 'Cyclical Growth',
-              val: liveTelemetry.us30.after.toLocaleString(),
-              delta: `${liveTelemetry.us30.changePct >= 0 ? '+' : ''}${liveTelemetry.us30.changePct}%`,
-              up: liveTelemetry.us30.changePct >= 0
-            }
-          ].map((item, idx) => (
-            <div key={idx} className="p-2.5 rounded-lg bg-black/35 border border-white/5 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-slate-300 truncate">{item.label}</span>
-              </div>
-              <div className="mt-1 flex items-baseline justify-between gap-1">
-                <span className="text-xs font-mono font-bold text-white tabular-nums">{item.val}</span>
-                <span
-                  className={`text-[10px] font-mono font-semibold tabular-nums ${
-                    item.up ? 'text-emerald-400' : 'text-red-400'
-                  }`}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isFocusMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onUpdateDisplayPreferences) {
+                      onUpdateDisplayPreferences({ showMarketTicker: false });
+                    } else {
+                      setShowFullTickerLocal(false);
+                    }
+                  }}
+                  className="px-2 py-1 rounded-lg text-[10px] font-mono text-slate-400 hover:text-white bg-white/[0.03] border border-white/[0.06] transition cursor-pointer"
                 >
-                  {item.delta}
-                </span>
-              </div>
-              <span className="text-[10px] text-slate-500 truncate mt-0.5">{item.sub}</span>
+                  Collapse Ticker ▴
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoPollEnabled((p) => !p)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer whitespace-nowrap ${
+                  autoPollEnabled
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                    : 'bg-white/[0.03] border-white/[0.07] text-slate-400'
+                }`}
+              >
+                {autoPollEnabled ? '15s Auto-Sync: ON' : 'Auto-Sync: Paused'}
+              </button>
+              <button
+                type="button"
+                onClick={() => fetchMacroTelemetry(true)}
+                disabled={isFetchingFeed}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white text-[11px] font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 text-[#B388FF] ${isFetchingFeed ? 'animate-spin' : ''}`} />
+                <span>{isFetchingFeed ? 'Syncing...' : 'Refresh Feed'}</span>
+              </button>
             </div>
-          ))}
-        </div>
+          </div>
 
-        {/* Active Macroeconomic Regime & CME FedWatch Strip */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2 border-t border-white/[0.06] text-xs text-slate-300">
-          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-slate-400">Active Macro Regime:</span>
-              <span className="font-semibold text-white">{activeRegimeInfo.name}</span>
-            </div>
-            <span className="hidden sm:inline text-white/20">·</span>
-            <span className="text-emerald-400 text-[11px] sm:text-xs leading-snug">
-              Best For: {activeRegimeInfo.bestFor.slice(0, 2).join(', ')}
-            </span>
-            <span className="hidden sm:inline text-white/20">·</span>
-            <span className="text-red-400 text-[11px] sm:text-xs leading-snug">
-              Avoid: {activeRegimeInfo.avoid.slice(0, 2).join(', ')}
-            </span>
+          {/* Cross-Market Benchmark Grid (2Y, 10Y, Real Yield, 2s10s, DXY, Gold, Nasdaq, US30) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+            {[
+              {
+                label: 'US 2Y Yield',
+                sub: 'Fed Policy Path',
+                val: `${liveTelemetry.us2y.after.toFixed(2)}%`,
+                delta: `${liveTelemetry.us2y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us2y.changeBps} bps`,
+                up: liveTelemetry.us2y.changeBps >= 0
+              },
+              {
+                label: 'US 10Y Yield',
+                sub: 'Growth/Inflation',
+                val: `${liveTelemetry.us10y.after.toFixed(2)}%`,
+                delta: `${liveTelemetry.us10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.us10y.changeBps} bps`,
+                up: liveTelemetry.us10y.changeBps >= 0
+              },
+              {
+                label: '10Y Real (TIPS)',
+                sub: 'Gold Bridge (-0.8)',
+                val: `${liveTelemetry.realYield10y.after.toFixed(2)}%`,
+                delta: `${liveTelemetry.realYield10y.changeBps >= 0 ? '+' : ''}${liveTelemetry.realYield10y.changeBps} bps`,
+                up: liveTelemetry.realYield10y.changeBps >= 0
+              },
+              {
+                label: '2s10s Curve',
+                sub: liveTelemetry.yieldCurve2s10s.state,
+                val: `+${liveTelemetry.yieldCurve2s10s.after} bps`,
+                delta: `${liveTelemetry.yieldCurve2s10s.changeBps >= 0 ? '+' : ''}${liveTelemetry.yieldCurve2s10s.changeBps} bps`,
+                up: liveTelemetry.yieldCurve2s10s.changeBps >= 0
+              },
+              {
+                label: 'DXY Index',
+                sub: 'USD Confirmation',
+                val: liveTelemetry.dxy.after.toFixed(2),
+                delta: `${liveTelemetry.dxy.changePct >= 0 ? '+' : ''}${liveTelemetry.dxy.changePct}%`,
+                up: liveTelemetry.dxy.changePct >= 0
+              },
+              {
+                label: 'Gold (XAUUSD)',
+                sub: 'Real Yield Inverse',
+                val: `$${liveTelemetry.gold.after.toFixed(1)}`,
+                delta: `${liveTelemetry.gold.changePct >= 0 ? '+' : ''}${liveTelemetry.gold.changePct}%`,
+                up: liveTelemetry.gold.changePct >= 0
+              },
+              {
+                label: 'Nasdaq (US100)',
+                sub: 'Duration Equities',
+                val: liveTelemetry.nasdaq.after.toLocaleString(),
+                delta: `${liveTelemetry.nasdaq.changePct >= 0 ? '+' : ''}${liveTelemetry.nasdaq.changePct}%`,
+                up: liveTelemetry.nasdaq.changePct >= 0
+              },
+              {
+                label: 'US30 (Dow)',
+                sub: 'Cyclical Growth',
+                val: liveTelemetry.us30.after.toLocaleString(),
+                delta: `${liveTelemetry.us30.changePct >= 0 ? '+' : ''}${liveTelemetry.us30.changePct}%`,
+                up: liveTelemetry.us30.changePct >= 0
+              }
+            ].map((item, idx) => (
+              <div key={idx} className="p-2.5 rounded-lg bg-black/35 border border-white/5 flex flex-col justify-between">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-300 truncate">{item.label}</span>
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-1">
+                  <span className="text-xs font-mono font-bold text-white tabular-nums">{item.val}</span>
+                  <span
+                    className={`text-[10px] font-mono font-semibold tabular-nums ${
+                      item.up ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {item.delta}
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-500 truncate mt-0.5">{item.sub}</span>
+              </div>
+            ))}
           </div>
-          <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-3 font-mono text-[11px] text-slate-400 shrink-0 tabular-nums pt-1.5 lg:pt-0 border-t lg:border-t-0 border-white/[0.05]">
-            <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
-              <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">Fed Target </span>
-              <strong className="text-white whitespace-nowrap">{liveTelemetry.fedWatch.currentTargetRange}</strong>
+
+          {/* Active Macroeconomic Regime & CME FedWatch Strip */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2 border-t border-white/[0.06] text-xs text-slate-300">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-400">Active Macro Regime:</span>
+                <span className="font-semibold text-white">{activeRegimeInfo.name}</span>
+              </div>
+              <span className="hidden sm:inline text-white/20">·</span>
+              <span className="text-emerald-400 text-[11px] sm:text-xs leading-snug">
+                Best For: {activeRegimeInfo.bestFor.slice(0, 2).join(', ')}
+              </span>
+              <span className="hidden sm:inline text-white/20">·</span>
+              <span className="text-red-400 text-[11px] sm:text-xs leading-snug">
+                Avoid: {activeRegimeInfo.avoid.slice(0, 2).join(', ')}
+              </span>
             </div>
-            <span className="hidden sm:inline text-white/20">·</span>
-            <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
-              <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">25bp Cut </span>
-              <strong className="text-emerald-400 whitespace-nowrap">{liveTelemetry.fedWatch.prob25bpCut}%</strong>
-            </div>
-            <span className="hidden sm:inline text-white/20">·</span>
-            <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
-              <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">Hold Prob </span>
-              <strong className="text-amber-400 whitespace-nowrap">{liveTelemetry.fedWatch.probHold}%</strong>
+            <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-3 font-mono text-[11px] text-slate-400 shrink-0 tabular-nums pt-1.5 lg:pt-0 border-t lg:border-t-0 border-white/[0.05]">
+              <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
+                <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">Fed Target </span>
+                <strong className="text-white whitespace-nowrap">{liveTelemetry.fedWatch.currentTargetRange}</strong>
+              </div>
+              <span className="hidden sm:inline text-white/20">·</span>
+              <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
+                <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">25bp Cut </span>
+                <strong className="text-emerald-400 whitespace-nowrap">{liveTelemetry.fedWatch.prob25bpCut}%</strong>
+              </div>
+              <span className="hidden sm:inline text-white/20">·</span>
+              <div className="bg-black/30 sm:bg-transparent px-2 py-1 sm:p-0 rounded border border-white/[0.04] sm:border-0">
+                <span className="block sm:inline text-[10px] sm:text-[11px] text-slate-500 sm:text-slate-400">Hold Prob </span>
+                <strong className="text-amber-400 whitespace-nowrap">{liveTelemetry.fedWatch.probHold}%</strong>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* ===================================================================== */}
       {/* 2. WORKSPACE SEGMENTED NAVIGATION BAR                                  */}
       {/* ===================================================================== */}
-      <div className="flex items-center gap-1.5 p-1 bg-[#0E131F] border border-white/10 rounded-xl overflow-x-auto scrollbar-none">
-        {[
-          { id: 'snapshot', label: '01. Calendar & Snapshot Analysis' },
-          { id: 'protocol', label: '02. 19-Phase Event Protocol' },
-          { id: 'regimes', label: '03. Regimes & Conflict Matrix' },
-          { id: 'checklists', label: '04. 5m Guard & Checklists' },
-          { id: 'suggestions', label: '05. Pro Edge Suggestions' }
-        ].map((tab) => (
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-1.5 bg-[#0E131F] border border-white/10 rounded-xl">
+        <div className="inline-flex items-center gap-1 p-0.5 bg-black/40 rounded-lg border border-white/5">
           <button
-            key={tab.id}
             type="button"
-            onClick={() => setActiveSubTab(tab.id as any)}
-            className={`px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
-              activeSubTab === tab.id
-                ? 'bg-[#7C4DFF] text-white'
+            onClick={() => setActiveSubTab('snapshot')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === 'snapshot'
+                ? 'bg-[#7C4DFF] text-white shadow-sm'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
             }`}
           >
-            {tab.label}
+            📅 Economic Calendar
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => setActiveSubTab(activeSubTab === 'snapshot' ? 'protocol' : activeSubTab)}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab !== 'snapshot'
+                ? 'bg-[#7C4DFF] text-white shadow-sm'
+                : 'text-slate-400 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            🔬 Deep Macro Workbench
+          </button>
+        </div>
+
+        {/* When Workbench is active, show the 4 specialized views quietly */}
+        {activeSubTab !== 'snapshot' && (
+          <div className="flex items-center gap-1 overflow-x-auto scrollbar-none text-[11px] font-medium text-slate-400 pr-1">
+            {[
+              { id: 'protocol', label: '19-Phase Protocol' },
+              { id: 'regimes', label: 'Regimes Matrix' },
+              { id: 'checklists', label: '5m Guard' },
+              { id: 'suggestions', label: 'Desk Edge' }
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSubTab(tab.id as any)}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                  activeSubTab === tab.id ? 'text-white font-bold bg-white/10' : 'hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* ===================================================================== */}
@@ -1099,39 +1212,191 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 </div>
               </div>
 
-              {/* Pro Mode Invitation Banner */}
-              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#12151C] to-[#0A0C10] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono text-[#B388FF] font-extrabold uppercase bg-[#7C4DFF]/20 px-2 py-0.5 rounded border border-[#7C4DFF]/30">
-                      ⚡ Simple Macro View
-                    </span>
-                    <span className="text-xs text-slate-300 font-bold">
-                      Directional Ideas & Imminent Catalysts
-                    </span>
+              {/* Zen Economic Calendar Table */}
+              <div className="bg-[#0E131F] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4 shadow-md font-sans">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-white tracking-tight flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#B388FF]" />
+                      <span>Scheduled Macro Catalysts</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Clean event feed with high-impact consensus numbers and bias guidance
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-400 leading-snug font-sans">
-                    Raw 19-phase releases, econometric regression matrices, What-If simulator, and AI desk brief generation are available in Pro Terminal.
-                  </p>
+
+                  {/* Clean 1-Tap Filter Controls */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDatePreset('ALL');
+                        setCalendarFilter('CRITICAL');
+                        setCustomDate('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer text-[11px] font-semibold ${
+                        calendarFilter === 'CRITICAL'
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06]'
+                      }`}
+                    >
+                      🔥 High Impact ({events.filter(e => e.importance === 'CRITICAL' || e.importance === 'HIGH').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDatePreset('TODAY');
+                        setCalendarFilter('ALL');
+                        setCustomDate('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer text-[11px] font-semibold ${
+                        datePreset === 'TODAY'
+                          ? 'bg-amber-400/20 text-amber-300 border border-amber-400/35'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06]'
+                      }`}
+                    >
+                      📅 Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDatePreset('THIS_WEEK');
+                        setCalendarFilter('ALL');
+                        setCustomDate('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer text-[11px] font-semibold ${
+                        datePreset === 'THIS_WEEK'
+                          ? 'bg-[#7C4DFF]/25 text-[#D8B4FE] border border-[#7C4DFF]/40'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06]'
+                      }`}
+                    >
+                      ⏱ This Week
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDatePreset('ALL');
+                        setCalendarFilter('ALL');
+                        setCustomDate('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer text-[11px] font-semibold ${
+                        datePreset === 'ALL' && calendarFilter === 'ALL'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06]'
+                      }`}
+                    >
+                      All ({events.length})
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setIsCheatSheetOpen(true)}
-                    className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-slate-200 transition cursor-pointer"
-                  >
-                    📖 Cheat Sheet
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleViewMode}
-                    className="px-3.5 py-2 rounded-xl bg-[#7C4DFF] hover:bg-[#6c3ce8] text-xs font-bold text-white transition cursor-pointer flex items-center gap-1.5 shadow-sm active:scale-95 whitespace-nowrap"
-                  >
-                    <span>🔬 Switch to Pro Terminal</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                {/* Event Rows */}
+                <div className="space-y-2">
+                  {filteredEvents.slice(0, 8).map((ev) => {
+                    const isSelected = selectedEvent.id === ev.id;
+                    const isToday = ev.date === getTodayDateStr();
+
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`p-3 rounded-xl border transition-all ${
+                          isSelected
+                            ? 'bg-white/[0.06] border-[#7C4DFF]/50 shadow-sm'
+                            : 'bg-black/30 border-white/[0.06] hover:border-white/[0.12]'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          {/* Event Meta */}
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className={`font-mono text-[10px] font-bold ${isToday ? 'text-amber-300' : 'text-slate-400'}`}>
+                                {isToday ? 'TODAY' : ev.date} · {ev.releaseTime}
+                              </span>
+                              <span className="text-white/20">·</span>
+                              <span className="font-semibold text-white truncate text-xs">
+                                {ev.title}
+                              </span>
+                              <span className="text-white/20">·</span>
+                              <span className={`text-[10px] font-semibold ${
+                                ev.importance === 'CRITICAL' ? 'text-rose-400' : ev.importance === 'HIGH' ? 'text-amber-400' : 'text-slate-400'
+                              }`}>
+                                {ev.importance}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
+                              <span>Consensus: <strong className="text-white">{ev.forecast} {ev.unit}</strong></span>
+                              <span className="text-white/20">/</span>
+                              <span>Previous: <span className="text-slate-300">{ev.previous} {ev.unit}</span></span>
+                              {ev.status === 'RELEASED' && typeof ev.actual === 'number' && (
+                                <>
+                                  <span className="text-white/20">/</span>
+                                  <span className="text-emerald-400 font-bold">Actual: {ev.actual} {ev.unit}</span>
+                                </>
+                              )}
+                              <span className="text-white/20">·</span>
+                              <span className="text-slate-400 font-sans text-[10.5px]">
+                                {ev.higherIsHawkish ? 'Hawkish = USD ↑ / Gold ↓' : 'Hawkish = USD ↓ / Yields ↓'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Quick Action buttons */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEventId(ev.id);
+                                if (onLogMacroTrade) {
+                                  onLogMacroTrade({
+                                    asset: ev.higherIsHawkish ? 'DXY Index' : 'Gold (XAUUSD)',
+                                    direction: ev.higherIsHawkish ? 'Buy' : 'Buy',
+                                    riskReward: '1:2',
+                                    notes: `Macro setup based on scheduled ${ev.shortName || ev.title} release (${ev.releaseTime}). Hawkish bias.`
+                                  });
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-[11px] font-semibold transition cursor-pointer"
+                              title="Log trade setup based on this event"
+                            >
+                              ⚡ Log Setup
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEventId(ev.id);
+                                toggleViewMode();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-300 text-[11px] font-medium transition cursor-pointer"
+                            >
+                              Details →
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+              </div>
+
+              {/* Mode Switch Card */}
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#12151C] to-[#0A0C10] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+                <div className="space-y-0.5">
+                  <span className="text-xs text-slate-300 font-bold block">
+                    Need deeper econometric models or What-If simulations?
+                  </span>
+                  <p className="text-[11px] text-slate-400 font-sans">
+                    Switch to Pro Terminal to view the full 6-stage transmission chain, 60+ weekly releases, and live web grounding.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleViewMode}
+                  className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-xs font-bold text-white transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 whitespace-nowrap shrink-0"
+                >
+                  <span>Switch to Pro Terminal</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-300" />
+                </button>
               </div>
             </div>
           ) : (
@@ -2017,6 +2282,37 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                       Cool Miss
                     </button>
                   </div>
+
+                  {/* Fluid Scrubbing Range Slider for instant What-If testing */}
+                  {(() => {
+                    const fc = selectedEvent.forecast;
+                    const spread = selectedEvent.code === 'NFP' ? 120 : selectedEvent.unit === '%' ? 1.5 : 3.0;
+                    const minVal = Number((fc - spread).toFixed(2));
+                    const maxVal = Number((fc + spread).toFixed(2));
+                    const stepVal = selectedEvent.code === 'NFP' ? 1 : 0.05;
+                    const currVal = simulatedActual !== null ? simulatedActual : analysis.effectiveActual;
+
+                    return (
+                      <div className="pt-2 space-y-1">
+                        <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
+                          <span>Scrub: {minVal}{selectedEvent.unit}</span>
+                          <span className="font-bold text-white bg-white/10 px-2 py-0.5 rounded text-[10px]">
+                            Simulated: {currVal}{selectedEvent.unit} ({currVal > fc ? `+${(currVal - fc).toFixed(2)} Beat` : currVal < fc ? `${(currVal - fc).toFixed(2)} Miss` : 'In-Line'})
+                          </span>
+                          <span>{maxVal}{selectedEvent.unit}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={minVal}
+                          max={maxVal}
+                          step={stepVal}
+                          value={currVal}
+                          onChange={(e) => setSimulatedActual(parseFloat(e.target.value))}
+                          className="w-full accent-[#7C4DFF] bg-black/60 h-1.5 rounded-full appearance-none cursor-pointer"
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -2060,7 +2356,8 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                     step: '01. DATA SURPRISE',
                     val: `${analysis.effectiveActual}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit}`,
                     sub: `${analysis.surpriseDelta >= 0 ? '+' : ''}${analysis.surpriseDelta}${selectedEvent.unit} (${analysis.surpriseMagnitude})`,
-                    accent: analysis.surpriseDirection === 'IN_LINE' ? 'text-slate-300' : 'text-amber-400'
+                    accent: analysis.surpriseDirection === 'IN_LINE' ? 'text-slate-300' : 'text-amber-400',
+                    tooltip: 'Data Surprise: Deviation from consensus forecast. Markets trade the unexpected delta, not raw levels.'
                   },
                   {
                     step: '02. UNDERLYING SIGNAL',
@@ -2071,35 +2368,47 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                         ? 'text-red-400'
                         : analysis.underlyingSignal === 'More Dovish'
                         ? 'text-emerald-400'
-                        : 'text-amber-400'
+                        : 'text-amber-400',
+                    tooltip: 'Underlying Signal: Hawkish = higher inflation/rates. Dovish = economic slowdown/rate cuts.'
                   },
                   {
                     step: '03. FED REACTION',
                     val: analysis.fedBias,
                     sub: `Cut Odds: ${selectedEvent.marketPositioning.fedCutProbBefore}% → ${selectedEvent.marketPositioning.fedCutProbAfter}%`,
-                    accent: 'text-white'
+                    accent: 'text-white',
+                    tooltip: 'Fed Reaction: Probability shift in the CME FedWatch rate path for upcoming FOMC meetings.'
                   },
                   {
                     step: '04. YIELD BRIDGE',
                     val: `2Y: ${selectedEvent.crossMarket.us2y.after.toFixed(2)}% | TIPS: ${selectedEvent.crossMarket.realYield10y.after.toFixed(2)}%`,
                     sub: `Treasury Confirms: ${analysis.treasuryConfirmation}`,
-                    accent: 'text-sky-400'
+                    accent: 'text-sky-400',
+                    tooltip: 'Yield Bridge: 2Y Treasury tracks policy path; 10Y TIPS Real Yields dictate valuation multiples.'
                   },
                   {
                     step: '05. USD (DXY)',
                     val: `DXY ${analysis.assetBiases.usd}`,
                     sub: `USD Confirms: ${analysis.usdConfirmation}`,
-                    accent: analysis.assetBiases.usd === 'Bullish' ? 'text-emerald-400' : 'text-red-400'
+                    accent: analysis.assetBiases.usd === 'Bullish' ? 'text-emerald-400' : 'text-red-400',
+                    tooltip: 'USD DXY Index: Trade-weighted US Dollar. Yield differentials pull global capital into USD.'
                   },
                   {
                     step: '06. ASSET BIAS',
                     val: `Gold: ${analysis.assetBiases.gold} | NDX: ${analysis.assetBiases.nasdaq}`,
                     sub: `Score: ${analysis.totalScore >= 0 ? `+${analysis.totalScore}` : analysis.totalScore}/20 (${analysis.recommendedAction})`,
-                    accent: analysis.assetBiases.gold === 'Bullish' ? 'text-emerald-400' : 'text-red-400'
+                    accent: analysis.assetBiases.gold === 'Bullish' ? 'text-emerald-400' : 'text-red-400',
+                    tooltip: 'Asset Bias: Higher real yields compress Gold & tech stocks; lower yields expand tech multiples.'
                   }
                 ].map((node, i) => (
-                  <div key={i} className="p-2.5 sm:p-3 rounded-lg bg-black/40 border border-white/10 flex flex-col justify-between min-w-0">
-                    <span className="text-[10px] font-mono text-slate-400 truncate">{node.step}</span>
+                  <div
+                    key={i}
+                    title={node.tooltip}
+                    className="p-2.5 sm:p-3 rounded-lg bg-black/40 border border-white/10 flex flex-col justify-between min-w-0 hover:border-white/25 transition cursor-help group relative"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono text-slate-400 truncate">{node.step}</span>
+                      <span className="text-[9px] text-slate-500 opacity-60 group-hover:opacity-100 transition">ℹ️</span>
+                    </div>
                     <span className={`text-[11px] sm:text-xs font-bold mt-1 ${node.accent} tabular-nums break-words`}>{node.val}</span>
                     <span className="text-[10px] text-slate-400 mt-1 tabular-nums break-words">{node.sub}</span>
                   </div>
@@ -2322,9 +2631,23 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                     type="button"
                     onClick={handleGenerateDeskBrief}
                     disabled={isGeneratingBrief}
-                    className="px-3 py-2 sm:py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white transition cursor-pointer whitespace-nowrap text-center"
+                    className={`px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap text-center flex items-center justify-center gap-2 relative overflow-hidden select-none active:scale-95 ${
+                      isGeneratingBrief
+                        ? 'bg-[#7C4DFF]/30 border border-[#7C4DFF] text-[#E0D4FF] shadow-[0_0_20px_rgba(124,77,255,0.45)] ring-2 ring-[#7C4DFF]/50 cursor-wait'
+                        : 'bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/40 text-[#D8B4FE] hover:text-white shadow-sm hover:border-[#7C4DFF]/70'
+                    }`}
                   >
-                    {isGeneratingBrief ? 'Synthesizing Brief...' : 'Generate Desk Strategist Brief'}
+                    {isGeneratingBrief ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 text-[#B388FF] animate-spin shrink-0" />
+                        <span className="animate-pulse font-bold tracking-tight">Synthesizing Desk Brief...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5 text-[#B388FF] shrink-0" />
+                        <span>Generate Desk Strategist Brief</span>
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -2336,10 +2659,74 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 </div>
               </div>
 
-              {deskBrief && (
-                <div className="p-3 rounded-lg bg-[#7C4DFF]/10 border border-[#7C4DFF]/30 text-xs text-slate-100 leading-relaxed">
-                  <strong className="text-[#B388FF] block mb-1">Institutional Desk Synthesis:</strong>
-                  {deskBrief}
+              {/* Dynamic Loading Animation Card when Generating Brief */}
+              {isGeneratingBrief && (
+                <div className="p-3.5 rounded-xl bg-gradient-to-r from-[#7C4DFF]/15 via-purple-900/20 to-[#7C4DFF]/10 border border-[#7C4DFF]/40 space-y-2.5 animate-in fade-in duration-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="relative flex items-center justify-center w-6 h-6">
+                        <span className="w-4 h-4 rounded-full bg-[#B388FF]/30 animate-ping absolute" />
+                        <Loader2 className="w-4 h-4 text-[#B388FF] animate-spin relative" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold text-white block">
+                          AI Desk Strategist at Work
+                        </span>
+                        <span className="text-[11px] text-[#D8B4FE]">
+                          Synthesizing {selectedEvent.shortName || selectedEvent.title}: Fed policy reaction, Real Yield corridors & liquidity sweeps...
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-purple-200 font-semibold px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/30 shrink-0">
+                      Generating in Background...
+                    </span>
+                  </div>
+
+                  {/* Shimmering Animated Progress Bar */}
+                  <div className="w-full bg-black/50 rounded-full h-1.5 overflow-hidden border border-white/10 relative">
+                    <div className="h-full bg-gradient-to-r from-transparent via-[#B388FF] to-transparent w-full animate-pulse rounded-full" />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between text-[10px] font-mono text-slate-400 gap-1.5 pt-0.5">
+                    <span className="flex items-center gap-1 text-emerald-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      Cross-market expectations mapped
+                    </span>
+                    <span className="flex items-center gap-1 text-sky-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                      Yield curve delta calculated
+                    </span>
+                    <span className="flex items-center gap-1 text-purple-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
+                      Compiling institutional briefing...
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {deskBrief && !isGeneratingBrief && (
+                <div className="p-3.5 rounded-xl bg-[#7C4DFF]/15 border border-[#7C4DFF]/40 text-xs text-slate-100 leading-relaxed space-y-2 shadow-md animate-in fade-in duration-300">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span className="text-[#B388FF] font-bold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#B388FF]" />
+                      Institutional Desk Synthesis: {selectedEvent.shortName || selectedEvent.title}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono text-emerald-400 font-semibold bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
+                        ✓ Generated Live
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleGenerateDeskBrief}
+                        className="text-[10px] text-slate-400 hover:text-white underline cursor-pointer"
+                      >
+                        Regenerate
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-200 whitespace-pre-line font-sans leading-relaxed">
+                    {deskBrief}
+                  </div>
                 </div>
               )}
 

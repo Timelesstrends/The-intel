@@ -14,7 +14,9 @@ import {
   CheckCircle2,
   BookOpen,
   Compass,
-  Layers
+  Layers,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 
 export interface TradeIdeaSetup {
@@ -140,6 +142,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
   liveContext
 }) => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NASDAQ');
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
 
   const baseIdea = PRESET_IDEAS.find((i) => i.symbol === selectedSymbol) || PRESET_IDEAS[0];
 
@@ -222,33 +225,45 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           </p>
         </div>
 
-        {/* View Mode Switcher Pill */}
-        {onToggleMode && (
-          <div className="flex items-center gap-2 self-start sm:self-auto bg-black/40 border border-white/10 p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={onToggleMode}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                isSimpleMode
-                  ? 'bg-[#7C4DFF] text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <span>⚡ Simple View</span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleMode}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                !isSimpleMode
-                  ? 'bg-[#7C4DFF] text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <span>🔬 Pro Terminal</span>
-            </button>
-          </div>
-        )}
+        {/* View Mode Switcher + Collapse Toggle Pill */}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onToggleMode && (
+            <div className="flex items-center gap-1.5 bg-black/40 border border-white/10 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={onToggleMode}
+                className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                  isSimpleMode
+                    ? 'bg-[#7C4DFF] text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>⚡ Simple View</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleMode}
+                className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                  !isSimpleMode
+                    ? 'bg-[#7C4DFF] text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>🔬 Pro Terminal</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsCollapsed(!isCollapsed)}
+            className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1 shrink-0"
+            title={isCollapsed ? "Expand Full 4-Pillar Playbook" : "Collapse to Compact Summary"}
+          >
+            <span>{isCollapsed ? "Expand" : "Collapse"}</span>
+            {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
 
       {/* Live Market Condition Dynamic Pulse Bar */}
@@ -373,65 +388,84 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           </p>
         </div>
 
-        {/* Row 3: 4 Non-Negotiable Situation Context Pillars (Broker-Agnostic, No Static Prices) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
-          {/* Pillar 1: Structural Pattern Edge */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-emerald-400">
-              <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Structural Pattern</span>
+        {/* Conditional Rows 3 & 4 (Expanded Full Pillars vs Compact Strip) */}
+        {isCollapsed ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-slate-300 font-sans">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[10px] font-mono text-[#B388FF] uppercase font-bold shrink-0">Objective:</span>
+              <span className="text-white text-xs truncate max-w-sm">{currentIdea.targetObjective}</span>
             </div>
-            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
-              {currentIdea.structuralPattern}
-            </p>
+            <button
+              type="button"
+              onClick={() => setIsCollapsed(false)}
+              className="text-[11px] text-[#D8B4FE] hover:text-white font-semibold underline cursor-pointer shrink-0"
+            >
+              Expand Full Playbook ↓
+            </button>
           </div>
+        ) : (
+          <>
+            {/* Row 3: 4 Non-Negotiable Situation Context Pillars (Broker-Agnostic, No Static Prices) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+              {/* Pillar 1: Structural Pattern Edge */}
+              <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-emerald-400">
+                  <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Structural Pattern</span>
+                </div>
+                <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+                  {currentIdea.structuralPattern}
+                </p>
+              </div>
 
-          {/* Pillar 2: Invalidation Context */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-rose-400">
-              <Shield className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <span>Invalidation Condition</span>
+              {/* Pillar 2: Invalidation Context */}
+              <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-rose-400">
+                  <Shield className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>Invalidation Condition</span>
+                </div>
+                <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+                  {currentIdea.invalidationContext}
+                </p>
+              </div>
+
+              {/* Pillar 3: Target Objective */}
+              <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-sky-400">
+                  <Target className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Target Objective</span>
+                </div>
+                <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+                  {currentIdea.targetObjective}
+                </p>
+              </div>
+
+              {/* Pillar 4: Timing & Risk Sizing */}
+              <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-amber-400">
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Timing & Sizing</span>
+                </div>
+                <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
+                  {currentIdea.timingAndRisk}
+                </p>
+              </div>
             </div>
-            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
-              {currentIdea.invalidationContext}
-            </p>
-          </div>
 
-          {/* Pillar 3: Target Objective */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-sky-400">
-              <Target className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>Target Objective</span>
+            {/* Row 4: Psychological Guard Directive */}
+            <div className="bg-[#7C4DFF]/10 border border-[#7C4DFF]/20 rounded-xl p-3 flex items-start gap-2.5 text-xs">
+              <Shield className="w-4 h-4 text-[#B388FF] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="font-bold text-[#B388FF] text-[11px] block uppercase tracking-wider font-mono">
+                  Psychological Guard Directive:
+                </span>
+                <p className="text-slate-300 text-xs leading-relaxed font-sans">
+                  {currentIdea.psychologicalDirective}
+                </p>
+              </div>
             </div>
-            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
-              {currentIdea.targetObjective}
-            </p>
-          </div>
-
-          {/* Pillar 4: Timing & Risk Sizing */}
-          <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase font-bold text-amber-400">
-              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Timing & Sizing</span>
-            </div>
-            <p className="text-xs text-slate-200 font-sans font-medium leading-relaxed">
-              {currentIdea.timingAndRisk}
-            </p>
-          </div>
-        </div>
-
-        {/* Row 4: Psychological Guard Directive */}
-        <div className="bg-[#7C4DFF]/10 border border-[#7C4DFF]/20 rounded-xl p-3 flex items-start gap-2.5 text-xs">
-          <Shield className="w-4 h-4 text-[#B388FF] shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <span className="font-bold text-[#B388FF] text-[11px] block uppercase tracking-wider font-mono">
-              Psychological Guard Directive:
-            </span>
-            <p className="text-slate-300 text-xs leading-relaxed font-sans">
-              {currentIdea.psychologicalDirective}
-            </p>
-          </div>
-        </div>
+          </>
+        )}
 
         {/* Row 5: Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">

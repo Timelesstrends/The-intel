@@ -140,11 +140,11 @@ export const SessionCheatSheetModal: React.FC<SessionCheatSheetModalProps> = ({
   return (
     <div 
       onClick={onClose}
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-fade-in"
+      className="fixed inset-0 z-[9999] flex justify-end bg-black/75 backdrop-blur-sm animate-fade-in"
     >
       <div 
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#10131A] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto flex flex-col shadow-2xl relative"
+        className="bg-[#10131A] border-l border-white/10 w-full max-w-xl h-full overflow-y-auto flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.8)] relative animate-in slide-in-from-right duration-300"
       >
         {/* Header */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-white/10 sticky top-0 bg-[#10131A]/95 backdrop-blur z-20">

@@ -509,7 +509,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             `[${new Date().toLocaleTimeString()}] Simulated historical 70-trade mental ledger initialized in local state caches.`,
                             ...logs
                           ]);
-                          alert("Successfully initialized simulated 70-trade ledger!");
+                          showNotice("Successfully initialized simulated 70-trade ledger!");
                         }}
                         className="w-full sm:w-auto text-[10px] font-mono font-bold bg-[#22C55E]/10 hover:bg-[#22C55E]/20 border border-[#22C55E]/25 text-[#22C55E] py-2 px-3 rounded-lg transition cursor-pointer uppercase tracking-wider shrink-0 text-center"
                       >
@@ -563,7 +563,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             `[${new Date().toLocaleTimeString()}] Account synchronisation query dispatched with broker server endpoints.`,
                             ...logs
                           ]);
-                          alert("Synchronized Live Ledger values locally!");
+                          showNotice("Synchronized Live Ledger values locally!");
                         }}
                         className="w-full sm:w-auto text-[10px] font-mono font-bold bg-[#22C55E]/10 hover:bg-[#22C55E]/20 border border-[#22C55E]/30 text-[#22C55E] py-2 px-3 rounded-lg cursor-pointer transition uppercase tracking-wider flex items-center justify-center gap-1.5"
                       >
