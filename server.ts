@@ -101,7 +101,7 @@ function generateFallbackDailySummary(trades: any[], date: string, readinessScor
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Middleware to parse body payload
   app.use(express.json());
@@ -568,12 +568,20 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
   // Helper to map live TradingView US economic event titles to our exact INITIAL_MACRO_EVENTS IDs
   function matchCoreEventId(title: string, hasActual: boolean): string | null {
     const t = title.toLowerCase().trim();
-    if (t === "non farm payrolls" || t === "non-farm payrolls") return "evt_nfp";
-    if (t === "ism services pmi" || t === "ism non-manufacturing pmi") return "evt_ism_svc";
-    if (t === "ism manufacturing pmi") return "evt_ism_mfg";
+    if (t === "non farm payrolls" || t === "non-farm payrolls") {
+      return hasActual ? "evt_nfp" : "evt_nfp_upcoming";
+    }
+    if (t === "ism services pmi" || t === "ism non-manufacturing pmi") {
+      return hasActual ? "evt_ism_svc" : "evt_ism_svc_upcoming";
+    }
+    if (t === "ism manufacturing pmi") {
+      return hasActual ? "evt_ism_mfg" : "evt_ism_mfg_upcoming";
+    }
     if (t === "core pce price index mom") return "evt_pce";
     if (t.startsWith("gdp growth rate qoq")) return "evt_gdp";
-    if (t === "adp employment change") return "evt_adp";
+    if (t === "adp employment change") {
+      return hasActual ? "evt_adp" : "evt_adp_upcoming";
+    }
     if (t === "initial jobless claims") return "evt_claims";
     if (t.startsWith("michigan consumer sentiment")) return "evt_michigan";
     if (t === "inflation rate yoy") {
@@ -709,24 +717,19 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
 
       // Populate coreHydrationMap with the most relevant release
       if (matchedCoreId) {
-        const existing = coreHydrationMap[matchedCoreId];
-        const upcomingFocusedIds = new Set([
-          "evt_cpi_upcoming",
-          "evt_claims",
-          "evt_michigan",
-          "evt_ppi",
-          "evt_retail",
-          "evt_fomc"
-        ]);
-        const isUpcomingTarget = upcomingFocusedIds.has(matchedCoreId);
+        const isUpcoming =
+          item.status === "UPCOMING" ||
+          matchedCoreId.includes("_upcoming") ||
+          ["evt_claims", "evt_michigan", "evt_ppi", "evt_retail", "evt_fomc"].includes(matchedCoreId);
         const itemTime = new Date(item.dateIso).getTime();
+        const existing = coreHydrationMap[matchedCoreId];
 
         if (!existing) {
           coreHydrationMap[matchedCoreId] = item;
         } else {
           const existingTime = new Date(existing.dateIso).getTime();
-          if (isUpcomingTarget) {
-            // Prefer the nearest event on or after today (whether UPCOMING or just RELEASED today)
+          if (isUpcoming) {
+            // Prefer the scheduled upcoming release closest to today
             const existingIsFuture = existingTime >= now - 12 * 3600 * 1000;
             const itemIsFuture = itemTime >= now - 12 * 3600 * 1000;
             if (itemIsFuture && !existingIsFuture) {
@@ -735,7 +738,7 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
               coreHydrationMap[matchedCoreId] = item;
             }
           } else {
-            // Prefer the most recent RELEASED event
+            // Released events: prefer the most recent historical print
             if (item.status === "RELEASED" && existing.status !== "RELEASED") {
               coreHydrationMap[matchedCoreId] = item;
             } else if (item.status === "RELEASED" && existing.status === "RELEASED" && itemTime > existingTime) {
@@ -1122,8 +1125,16 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+  });
+
+  server.on("error", (err: any) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`Port ${PORT} is already in use.`);
+    } else {
+      console.error("Server error:", err);
+    }
   });
 }
 

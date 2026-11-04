@@ -225,29 +225,6 @@ export default function App() {
 
             {/* Mobile-Only Quick Action Triggers */}
             <div className="flex sm:hidden items-center gap-1.5">
-              {/* Quick Focus Mode Switch */}
-              <button
-                type="button"
-                onClick={handleToggleFocusMode}
-                className={`p-1.5 rounded-lg border text-xs transition cursor-pointer ${
-                  displayPreferences.isFocusMode
-                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                    : 'bg-[#7C4DFF]/15 border-[#7C4DFF]/30 text-[#D8B4FE]'
-                }`}
-                title={displayPreferences.isFocusMode ? "Switch to Pro Terminal" : "Switch to Focus View"}
-              >
-                <span>{displayPreferences.isFocusMode ? '🍃' : '📊'}</span>
-              </button>
-
-              {/* Display & Declutter Settings Modal Trigger */}
-              <button
-                type="button"
-                onClick={() => setIsDisplaySettingsOpen(true)}
-                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
-                title="Display & Declutter Settings"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-              </button>
 
               {/* Quick Search / Command trigger */}
               <button
@@ -336,29 +313,6 @@ export default function App() {
 
           {/* Zone 3: Desktop Live Sync, Cross-Workspace Quick Pill, Audio Toggle & Account */}
           <div className="hidden sm:flex items-center gap-2 shrink-0">
-            {/* Focus Mode vs Pro Terminal Mode Pill */}
-            <button
-              type="button"
-              onClick={handleToggleFocusMode}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                displayPreferences.isFocusMode
-                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300'
-                  : 'bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border-[#7C4DFF]/30 text-[#D8B4FE]'
-              }`}
-              title={displayPreferences.isFocusMode ? "Switch to Full Pro Terminal" : "Switch to Clean Focus View"}
-            >
-              <span>{displayPreferences.isFocusMode ? '🍃 Focus View' : '📊 Pro Terminal'}</span>
-            </button>
-
-            {/* Display & Declutter Settings */}
-            <button
-              type="button"
-              onClick={() => setIsDisplaySettingsOpen(true)}
-              className="p-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-slate-300 hover:text-white transition cursor-pointer"
-              title="Display & Declutter Settings"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-            </button>
 
             {/* Quick Command Palette Button */}
             <button
