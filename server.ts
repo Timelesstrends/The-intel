@@ -101,7 +101,18 @@ function generateFallbackDailySummary(trades: any[], date: string, readinessScor
 
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const portArgIndex = process.argv.indexOf("--port");
+  const portFromArg = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : NaN;
+  const PORT = !isNaN(portFromArg) ? portFromArg : (Number(process.env.PORT) || 3000);
+
+  const hostArgIndex = process.argv.indexOf("--host");
+  const hostFromArg = hostArgIndex !== -1 ? process.argv[hostArgIndex + 1] : undefined;
+  const HOST = hostFromArg || process.env.HOST || "0.0.0.0";
+
+  // Immediate health endpoints for fast container readiness checks
+  app.get(["/health", "/api/health"], (_req, res) => {
+    res.status(200).json({ status: "healthy", timestamp: new Date().toISOString() });
+  });
 
   // Middleware to parse body payload
   app.use(express.json());
@@ -119,6 +130,156 @@ async function startServer() {
 
   // Memory ledger store to hold trades uploaded by the Python terminal script
   const terminalHistoriesMap = new Map<string, any[]>();
+
+  // Live / 1-Day Relayed Market Quotes Store
+  interface RelayedMarketQuote {
+    symbol: string;
+    name: string;
+    price: number;
+    prevClose: number;
+    change: number;
+    changePct: number;
+    high?: number;
+    low?: number;
+    timestamp: string;
+  }
+
+  const liveMarketQuotes: Record<string, RelayedMarketQuote> = {
+    XAUUSD: { symbol: "XAUUSD", name: "Gold (XAU/USD)", price: 4132.30, prevClose: 4073.00, change: 59.30, changePct: 1.46, timestamp: new Date().toISOString() },
+    US100: { symbol: "US100", name: "Nasdaq 100 (US100 / NQ)", price: 27115.50, prevClose: 28566.75, change: -1451.25, changePct: -5.08, timestamp: new Date().toISOString() },
+    US30: { symbol: "US30", name: "Dow Jones (US30 / YM)", price: 52162.00, prevClose: 53503.00, change: -1341.00, changePct: -2.51, timestamp: new Date().toISOString() },
+    EURUSD: { symbol: "EURUSD", name: "Euro / US Dollar", price: 1.1238, prevClose: 1.1235, change: 0.0003, changePct: 0.03, timestamp: new Date().toISOString() },
+    GBPUSD: { symbol: "GBPUSD", name: "British Pound / USD", price: 1.3470, prevClose: 1.3485, change: -0.0015, changePct: -0.11, timestamp: new Date().toISOString() },
+    USDJPY: { symbol: "USDJPY", name: "US Dollar / Japanese Yen", price: 158.38, prevClose: 157.95, change: 0.43, changePct: 0.27, timestamp: new Date().toISOString() },
+    DXY: { symbol: "DXY", name: "US Dollar Index", price: 101.45, prevClose: 101.57, change: -0.12, changePct: -0.12, timestamp: new Date().toISOString() },
+    BTCUSD: { symbol: "BTCUSD", name: "Bitcoin / US Dollar", price: 75950.00, prevClose: 80428.00, change: -4478.00, changePct: -5.57, timestamp: new Date().toISOString() },
+  };
+
+  let lastRelaySync = 0;
+  let isRelaySyncing = false;
+
+  async function syncRelayedQuotesFromFeeds() {
+    if (isRelaySyncing) return;
+    isRelaySyncing = true;
+    try {
+      // 1. Fetch Forex majors from free open-er-api
+      try {
+        const fxRes = await fetch("https://open.er-api.com/v6/latest/USD");
+        if (fxRes.ok) {
+          const fxData = (await fxRes.json()) as any;
+          if (fxData && fxData.rates) {
+            const eurRate = fxData.rates.EUR ? Number((1 / fxData.rates.EUR).toFixed(4)) : null;
+            const gbpRate = fxData.rates.GBP ? Number((1 / fxData.rates.GBP).toFixed(4)) : null;
+            const jpyRate = fxData.rates.JPY ? Number(fxData.rates.JPY.toFixed(2)) : null;
+
+            if (eurRate) {
+              const prev = liveMarketQuotes.EURUSD.prevClose || eurRate;
+              liveMarketQuotes.EURUSD = {
+                ...liveMarketQuotes.EURUSD,
+                price: eurRate,
+                change: Number((eurRate - prev).toFixed(4)),
+                changePct: Number((((eurRate - prev) / prev) * 100).toFixed(2)),
+                timestamp: new Date().toISOString()
+              };
+            }
+            if (gbpRate) {
+              const prev = liveMarketQuotes.GBPUSD.prevClose || gbpRate;
+              liveMarketQuotes.GBPUSD = {
+                ...liveMarketQuotes.GBPUSD,
+                price: gbpRate,
+                change: Number((gbpRate - prev).toFixed(4)),
+                changePct: Number((((gbpRate - prev) / prev) * 100).toFixed(2)),
+                timestamp: new Date().toISOString()
+              };
+            }
+            if (jpyRate) {
+              const prev = liveMarketQuotes.USDJPY.prevClose || jpyRate;
+              liveMarketQuotes.USDJPY = {
+                ...liveMarketQuotes.USDJPY,
+                price: jpyRate,
+                change: Number((jpyRate - prev).toFixed(2)),
+                changePct: Number((((jpyRate - prev) / prev) * 100).toFixed(2)),
+                timestamp: new Date().toISOString()
+              };
+            }
+          }
+        }
+      } catch (e: any) {
+        console.warn("[Market Price Relay] FX fetch skipped:", e?.message);
+      }
+
+      // 2. Fetch Gold, Nasdaq, Dow, Bitcoin from Yahoo Finance with polite spacing
+      const equitySymbols: Array<{ key: string; ticker: string }> = [
+        { key: "XAUUSD", ticker: "GC=F" },
+        { key: "US100", ticker: "NQ=F" },
+        { key: "US30", ticker: "YM=F" },
+        { key: "BTCUSD", ticker: "BTC-USD" }
+      ];
+
+      for (const item of equitySymbols) {
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          const yRes = await fetch(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.ticker)}?interval=1d&range=1d`,
+            {
+              headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+              }
+            }
+          );
+          if (yRes.ok) {
+            const yData = (await yRes.json()) as any;
+            const meta = yData?.chart?.result?.[0]?.meta;
+            const price = Number(meta?.regularMarketPrice);
+            const prev = Number(meta?.chartPreviousClose) || price;
+            if (!isNaN(price) && price > 0) {
+              const change = Number((price - prev).toFixed(2));
+              const changePct = prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : 0;
+              liveMarketQuotes[item.key] = {
+                ...liveMarketQuotes[item.key],
+                price,
+                prevClose: prev,
+                change,
+                changePct,
+                high: meta?.regularMarketDayHigh,
+                low: meta?.regularMarketDayLow,
+                timestamp: new Date().toISOString()
+              };
+            }
+          }
+        } catch (itemErr: any) {
+          console.warn(`[Market Price Relay] ${item.key} fetch skipped:`, itemErr?.message);
+        }
+      }
+      lastRelaySync = Date.now();
+    } finally {
+      isRelaySyncing = false;
+    }
+  }
+
+  // Pre-seed background sync
+  setTimeout(() => {
+    syncRelayedQuotesFromFeeds().catch(() => {});
+  }, 1000);
+
+  // Periodic background refresh every 2 minutes
+  setInterval(() => {
+    syncRelayedQuotesFromFeeds().catch(() => {});
+  }, 120000);
+
+  // API Endpoint: Get live / relayed market prices
+  app.get("/api/live-market-prices", (req, res) => {
+    if (Date.now() - lastRelaySync > 60000) {
+      syncRelayedQuotesFromFeeds().catch(() => {});
+    }
+    return res.json({
+      success: true,
+      source: "REAL_TIME_OR_DAILY_RELAY",
+      timestamp: new Date().toISOString(),
+      lastSync: new Date(lastRelaySync || Date.now()).toISOString(),
+      quotes: liveMarketQuotes
+    });
+  });
 
   // API Route: Receive MetaTrader account history from local terminal script
   app.post("/api/upload-terminal-history", (req, res) => {
@@ -1328,7 +1489,6 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     try {
       const {
         asset = "XAUUSD",
-        currentPrice = 2735.4,
         timeframe = "15m",
         horizonBars = 24,
         macroBias = "Neutral",
@@ -1338,6 +1498,11 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
         modelVariant = "Kronos-small",
         apiKey
       } = req.body;
+
+      const defaultPriceForAsset = liveMarketQuotes[asset]?.price || (asset.includes("GOLD") || asset.includes("XAU") ? 4132.30 : (asset.includes("US100") || asset.includes("NQ") ? 27115.50 : 52162.00));
+      const currentPrice = typeof req.body.currentPrice === "number" && req.body.currentPrice > 0 && req.body.currentPrice !== 2735.4
+        ? req.body.currentPrice
+        : defaultPriceForAsset;
 
       // Check if Python bridge is specified and online
       if (bridgeEndpoint && typeof bridgeEndpoint === "string" && bridgeEndpoint.trim()) {
@@ -1442,13 +1607,21 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
       const {
         asset = "XAUUSD",
         direction = "Buy",
-        entryPrice = 2735.0,
-        stopLoss = 2728.0,
-        takeProfit = 2755.0,
         timeframe = "15m",
         macroBias = "Neutral",
         bridgeEndpoint
       } = req.body;
+
+      const defaultPriceForAsset = liveMarketQuotes[asset]?.price || (asset.includes("GOLD") || asset.includes("XAU") ? 4132.30 : (asset.includes("US100") || asset.includes("NQ") ? 27115.50 : 52162.00));
+      const entryPrice = typeof req.body.entryPrice === "number" && req.body.entryPrice > 0 && req.body.entryPrice !== 2735.0
+        ? req.body.entryPrice
+        : defaultPriceForAsset;
+      const stopLoss = typeof req.body.stopLoss === "number" && req.body.stopLoss > 0 && Math.abs(req.body.stopLoss - 2728.0) > 1
+        ? req.body.stopLoss
+        : (direction === "Buy" ? Number((entryPrice * 0.996).toFixed(2)) : Number((entryPrice * 1.004).toFixed(2)));
+      const takeProfit = typeof req.body.takeProfit === "number" && req.body.takeProfit > 0 && Math.abs(req.body.takeProfit - 2755.0) > 1
+        ? req.body.takeProfit
+        : (direction === "Buy" ? Number((entryPrice * 1.015).toFixed(2)) : Number((entryPrice * 0.985).toFixed(2)));
 
       // Bridge delegation if active
       if (bridgeEndpoint && typeof bridgeEndpoint === "string" && bridgeEndpoint.trim()) {
@@ -1611,8 +1784,8 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
 
   server.on("error", (err: any) => {

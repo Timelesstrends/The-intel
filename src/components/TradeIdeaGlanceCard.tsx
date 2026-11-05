@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Zap, 
   TrendingUp, 
@@ -16,10 +16,20 @@ import {
   Compass,
   Layers,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Activity,
+  RefreshCw
 } from 'lucide-react';
 import { KronosRiskAuditor } from './KronosRiskAuditorModal';
+import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
 import { getAssetBasePrice } from '../lib/kronosService';
+import { 
+  getLiveMarketQuote,
+  refreshMarketQuotes,
+  setCustomPriceOverride,
+  clearCustomPriceOverride,
+  subscribeToMarketQuotes
+} from '../lib/marketPriceService';
 
 export interface TradeIdeaSetup {
   symbol: string;
@@ -126,6 +136,105 @@ export interface LiveMarketContext {
   lastUpdated?: string;
 }
 
+export function resolveDynamicIdea(base: TradeIdeaSetup, live?: LiveMarketContext): TradeIdeaSetup {
+  if (!live) return base;
+
+  const realYield = live.realYieldBps ?? -4;
+  const dxy = live.dxyPct ?? 0.22;
+  const regime = live.activeRegime || 'REFLATION';
+
+  if (base.symbol === 'XAUUSD') {
+    // Gold macro reaction function:
+    // Real yields falling (-0.8 correlation) or DXY soft or Reflation/Stagflation -> Institutional Gold BUY
+    const isBullish = realYield <= 0 || dxy < 0.1 || ['REFLATION', 'STAGFLATION'].includes(regime);
+    const isBearish = realYield > 4 && dxy > 0.35;
+
+    if (isBullish) {
+      return {
+        ...base,
+        direction: 'Buy',
+        conviction: Math.min(94, Math.max(78, 88 - (realYield > 0 ? realYield * 2 : Math.abs(realYield)))),
+        timeHorizon: 'London / NY Overlap Session',
+        headlineThesis: 'Gold Upside Expansion on Softening Real Yields & Central Bank Inflows',
+        situationContext: `10-Year Real Yields softening (${realYield <= 0 ? realYield : `+${realYield}`} bps) under the ${regime} regime removes valuation friction for non-yielding bullion. DXY momentum remains contained, while institutional and central bank accumulation reinforces strong structural demand above key liquidity pools.`,
+        structuralPattern: 'Asian session low liquidity sweep followed by 5m Market Structure Shift (MSS) reclaiming daily VWAP with positive volume delta.',
+        invalidationContext: 'Sustained 15m candle close below the session liquidity sweep low or aggressive spike in 10Y real yields above +5 bps invalidates the long thesis.',
+        targetObjective: 'Expansion toward buy-side liquidity resting at previous week high & key $4,180 resistance balance.',
+        timingAndRisk: 'London / NY overlap (08:00 – 11:30 EDT) | Max 1.0% Equity with trailing stop armed at 1.5R in profit.',
+        psychologicalDirective: 'Patience on the pullback: Enter on discount retracements into 15m Fair Value Gaps rather than chasing green breakouts.'
+      };
+    } else if (isBearish) {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: 75,
+        timeHorizon: 'Intraday Retracement',
+        headlineThesis: 'Tactical Bullion Pullback on Real Yield Expansion & Dollar Surge',
+        situationContext: `Surging real yields (+${realYield} bps) and strong USD demand (+${dxy}%) create immediate valuation friction for bullion, prompting short-term institutional profit-taking.`,
+        structuralPattern: 'Rejection at daily high liquidity pool followed by bearish change of character (CHoCH) on 15m chart.',
+        invalidationContext: 'Sustained 1-hour candle acceptance above session high invalidates bearish pullback continuation.',
+        targetObjective: 'Retracement toward institutional discount order block and session Point of Control (POC).',
+        timingAndRisk: 'NY afternoon session | Max 0.5% Equity on tight risk.',
+        psychologicalDirective: 'Respect the higher-timeframe secular trend: Keep short position size strictly capped at 0.5% equity.'
+      };
+    } else {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: 68,
+        timeHorizon: 'Equilibrium Consolidation',
+        headlineThesis: 'DXY Rebound Pressure vs. Long-Term Lower Rate Support',
+        situationContext: `Two-way conflicting order flow: DXY moving (${dxy >= 0 ? `+${dxy}%` : `${dxy}%`}) while 10Y Real Yields track at ${realYield} bps. Central bank gold accumulation protects the floor, but lack of directional real-yield breakout warrants patience.`,
+        structuralPattern: 'Multi-session range consolidation without directional commitment. Price oscillating between session balance boundaries with contracting volume.',
+        invalidationContext: 'Remain hands-off inside mid-range equilibrium. Setup only activates upon confirmed structural breakout and retest of session extremes.',
+        targetObjective: 'Mean-reversion targeting internal session Point of Control (POC) and opposing range boundaries only.',
+        timingAndRisk: 'Wait for volume breakout | Max 0.75% Equity once confirmed.',
+        psychologicalDirective: 'Do not force trades in tight consolidation. Accepting "No Trade" as an active institutional position preserves capital for A+ setups.'
+      };
+    }
+  }
+
+  if (base.symbol === 'NASDAQ') {
+    const isBullish = realYield <= 1;
+    return {
+      ...base,
+      direction: isBullish ? 'Buy' : 'Wait',
+      conviction: isBullish ? 88 : 70,
+      situationContext: `10-Year U.S. Real Yields tracking (${realYield <= 0 ? realYield : `+${realYield}`} bps) under the ${regime} regime. Lower discount rates create strong institutional duration tailwinds for mega-cap tech multiple expansion.`
+    };
+  }
+
+  if (base.symbol === 'US30') {
+    return {
+      ...base,
+      direction: 'Buy',
+      conviction: 82,
+      situationContext: `Current ${regime} regime supports rotation into cyclicals and industrials as resilient consumer data and corporate earnings persist.`
+    };
+  }
+
+  if (base.symbol === 'EURUSD') {
+    const isDollarStrong = dxy > 0;
+    return {
+      ...base,
+      direction: isDollarStrong ? 'Sell' : 'Buy',
+      conviction: 80,
+      situationContext: `Transatlantic yield spread divergence continues to steer currency flows. USD momentum (${dxy >= 0 ? `+${dxy}%` : `${dxy}%`}) defines structural order flow boundaries.`
+    };
+  }
+
+  if (base.symbol === 'BTCUSD') {
+    return {
+      ...base,
+      direction: 'Buy',
+      conviction: 78,
+      situationContext: `Global liquidity expansion and institutional spot ETF net inflows absorb secondary supply, holding structural support above multi-day moving averages.`
+    };
+  }
+
+  return base;
+}
+
 interface TradeIdeaGlanceCardProps {
   onLogTrade?: (setup: { asset: string; direction: 'Buy' | 'Sell'; notes: string; riskReward?: string }) => void;
   onOpenCheatSheet?: () => void;
@@ -147,48 +256,49 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [isAuditorOpen, setIsAuditorOpen] = useState<boolean>(false);
   const [safeStopLoss, setSafeStopLoss] = useState<number | null>(null);
+  const [showKronosFan, setShowKronosFan] = useState<boolean>(false);
+  const [quotesTick, setQuotesTick] = useState<number>(0);
+  const [isEditingPrice, setIsEditingPrice] = useState<boolean>(false);
+  const [customInputPrice, setCustomInputPrice] = useState<string>('');
+  const [isSyncingQuotes, setIsSyncingQuotes] = useState<boolean>(false);
+
+  useEffect(() => {
+    return subscribeToMarketQuotes(() => {
+      setQuotesTick((t) => t + 1);
+    });
+  }, []);
 
   const baseIdea = PRESET_IDEAS.find((i) => i.symbol === selectedSymbol) || PRESET_IDEAS[0];
 
-  // Dynamically tailor the situational context tell based on live incoming market telemetry
-  const getDynamicTell = (idea: TradeIdeaSetup): { situationContext: string; conviction: number } => {
-    let situation = idea.situationContext;
-    let conviction = idea.conviction;
+  // Dynamically evaluate direction, conviction, and situational narrative from live incoming market telemetry
+  const currentIdea = useMemo(() => {
+    return resolveDynamicIdea(baseIdea, liveContext);
+  }, [baseIdea, liveContext]);
 
-    if (!liveContext) {
-      return { situationContext: situation, conviction };
+  const currentQuote = useMemo(() => {
+    return getLiveMarketQuote(currentIdea.symbol);
+  }, [currentIdea.symbol, quotesTick]);
+
+  const handleManualRefreshQuotes = async () => {
+    setIsSyncingQuotes(true);
+    try {
+      await refreshMarketQuotes();
+    } finally {
+      setIsSyncingQuotes(false);
     }
-
-    if (idea.symbol === 'NASDAQ') {
-      const realYieldDelta = liveContext.realYieldBps ?? -4;
-      const regime = liveContext.activeRegime || 'REFLATION';
-      const yieldNarrative = realYieldDelta <= 0
-        ? `10-Year U.S. Real Yields declining (${realYieldDelta > 0 ? '+' : ''}${realYieldDelta} bps) under the ${regime} regime`
-        : `10-Year U.S. Real Yields pressing higher (+${realYieldDelta} bps) under ${regime}`;
-      situation = `${yieldNarrative}. Lower discount rates ease equity valuation pressure, while Nasdaq price action respects session VWAP support.`;
-      conviction = realYieldDelta <= 0 ? 88 : 74;
-    } else if (idea.symbol === 'XAUUSD') {
-      const dxyDelta = liveContext.dxyPct ?? 0.22;
-      const dxyNarrative = dxyDelta >= 0
-        ? `DXY firming (+${dxyDelta}%) provides short-term resistance`
-        : `DXY softening (${dxyDelta}%) provides relief for bullion`;
-      situation = `Two-way conflicting order flow: ${dxyNarrative}, while geopolitical hedging and central bank gold buying establish structural balance support.`;
-    } else if (idea.symbol === 'EURUSD') {
-      const spread = liveContext.us2yChangeBps ?? -5;
-      situation = `U.S. 2-Year Treasury yields currently moving (${spread > 0 ? '+' : ''}${spread} bps). Transatlantic rate divergence keeps euro rallies capped at session liquidity boundaries.`;
-    } else if (idea.symbol === 'US30') {
-      const regime = liveContext.activeRegime || 'REFLATION';
-      situation = `Current ${regime} regime supports rotation into industrials and cyclicals as soft-landing data persists across session flows.`;
-    }
-
-    return { situationContext: situation, conviction };
   };
 
-  const dynamicData = getDynamicTell(baseIdea);
-  const currentIdea = {
-    ...baseIdea,
-    situationContext: dynamicData.situationContext,
-    conviction: dynamicData.conviction
+  const handleSaveCustomPrice = () => {
+    const parsed = parseFloat(customInputPrice);
+    if (!isNaN(parsed) && parsed > 0) {
+      setCustomPriceOverride(currentIdea.symbol, parsed);
+      setIsEditingPrice(false);
+    }
+  };
+
+  const handleResetCustomPrice = () => {
+    clearCustomPriceOverride(currentIdea.symbol);
+    setIsEditingPrice(false);
   };
 
   const handleLogClick = () => {
@@ -307,9 +417,105 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
         </div>
       </div>
 
+      {/* Live / 1-Day Relayed Real Market Quote Banner */}
+      <div className="bg-slate-950/80 border border-indigo-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs relative z-10 font-mono shadow-sm">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 bg-indigo-500/10 border border-indigo-500/30 px-2 py-0.5 rounded text-[11px] font-bold text-indigo-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+            <span>REAL-TIME / 1D RELAY</span>
+          </div>
+          <span className="text-white font-bold text-sm">
+            {currentIdea.displayName}:{' '}
+            <span className="text-emerald-400 font-extrabold">
+              {currentQuote.symbol.includes('EUR') || currentQuote.symbol.includes('GBP')
+                ? currentQuote.price.toFixed(4)
+                : currentQuote.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </span>
+          <span
+            className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+              currentQuote.changePct >= 0
+                ? 'text-emerald-400 bg-emerald-500/10'
+                : 'text-rose-400 bg-rose-500/10'
+            }`}
+          >
+            {currentQuote.changePct >= 0 ? '+' : ''}
+            {currentQuote.changePct}% (24h)
+          </span>
+          {currentQuote.source === 'CUSTOM_OVERRIDE' && (
+            <span className="text-[10px] text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
+              Broker Custom
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {isEditingPrice ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                step="any"
+                value={customInputPrice}
+                onChange={(e) => setCustomInputPrice(e.target.value)}
+                placeholder="Enter broker price"
+                className="w-28 px-2 py-0.5 bg-slate-900 border border-indigo-500/50 rounded text-xs text-white font-mono focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCustomPrice}
+                className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[11px] font-semibold cursor-pointer"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditingPrice(false)}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              {currentQuote.source === 'CUSTOM_OVERRIDE' && (
+                <button
+                  type="button"
+                  onClick={handleResetCustomPrice}
+                  className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-rose-400 underline cursor-pointer"
+                >
+                  Reset Feed
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomInputPrice(String(currentQuote.price));
+                  setIsEditingPrice(true);
+                }}
+                className="px-2 py-1 bg-white/5 hover:bg-white/10 border border-white/10 rounded text-[11px] font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1"
+                title="Manually match your broker's specific CFD/Futures contract quote"
+              >
+                <Sliders className="w-3 h-3 text-slate-400" />
+                <span>Match Broker CFD</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleManualRefreshQuotes}
+                disabled={isSyncingQuotes}
+                className="p-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+                title="Sync live / 1D relayed market quotes"
+              >
+                <RefreshCw className={`w-3 h-3 ${isSyncingQuotes ? 'animate-spin text-indigo-400' : ''}`} />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Fast Asset Switcher Chips */}
       <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-1 relative z-10">
         {PRESET_IDEAS.map((idea) => {
+          const resolved = resolveDynamicIdea(idea, liveContext);
           const isSelected = idea.symbol === selectedSymbol;
           return (
             <button
@@ -322,17 +528,17 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
                   : 'bg-black/30 border-white/5 text-slate-400 hover:text-slate-200 hover:border-white/10'
               }`}
             >
-              <span>{idea.displayName}</span>
+              <span>{resolved.displayName}</span>
               <span
-                className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-bold ${
-                  idea.direction === 'Buy'
-                    ? 'text-emerald-400 bg-emerald-500/10'
-                    : idea.direction === 'Sell'
-                    ? 'text-rose-400 bg-rose-500/10'
-                    : 'text-amber-400 bg-amber-500/10'
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                  resolved.direction === 'Buy'
+                    ? 'text-emerald-400 bg-emerald-500/15 border border-emerald-500/30'
+                    : resolved.direction === 'Sell'
+                    ? 'text-rose-400 bg-rose-500/15 border border-rose-500/30'
+                    : 'text-amber-400 bg-amber-500/15 border border-amber-500/30'
                 }`}
               >
-                {idea.direction}
+                {resolved.direction}
               </span>
             </button>
           );
@@ -365,6 +571,12 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
             <span className="text-xs font-bold text-white font-sans">
               {currentIdea.displayName}
+            </span>
+
+            <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
+              Spot: {currentQuote.symbol.includes('EUR') || currentQuote.symbol.includes('GBP')
+                ? currentQuote.price.toFixed(4)
+                : currentQuote.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
 
             <span className="text-[10px] font-mono bg-white/5 border border-white/10 text-slate-400 px-2 py-0.5 rounded">
@@ -506,6 +718,20 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => setShowKronosFan((prev) => !prev)}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
+                showKronosFan
+                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-sm'
+                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-300 hover:text-white'
+              }`}
+              title="Toggle Kronos Neural Trajectory Fan Chart for this asset"
+            >
+              <Activity className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{showKronosFan ? 'Hide Kronos Fan' : 'Kronos Fan Chart'}</span>
+            </button>
+
             {onOpenCheatSheet && (
               <button
                 type="button"
@@ -529,6 +755,31 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             </button>
           )}
         </div>
+
+        {/* Expandable Kronos Neural Trajectory Fan Chart */}
+        {showKronosFan && (
+          <div className="pt-3 border-t border-white/10 space-y-2 animate-fade-in">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+              <span className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                Kronos Probabilistic K-Line Fan ({currentIdea.displayName})
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">
+                P10–P90 Cones • Microstructure Noise • Regime Calibration
+              </span>
+            </div>
+            <KronosTrajectoryCanvas
+              asset={currentIdea.symbol}
+              currentPrice={currentQuote.price}
+              macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : currentIdea.direction === 'Sell' ? 'Bearish' : 'Neutral'}
+              regime={liveContext?.activeRegime || 'REFLATION'}
+              compact={true}
+              onSelectSafeStopLoss={(safeSl) => {
+                setSafeStopLoss(safeSl);
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
@@ -536,17 +787,17 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
         <KronosRiskAuditor
           asset={currentIdea.symbol}
           direction={currentIdea.direction === 'Sell' ? 'Sell' : 'Buy'}
-          entryPrice={getAssetBasePrice(currentIdea.symbol)}
+          entryPrice={currentQuote.price}
           stopLoss={
             safeStopLoss ||
             (currentIdea.direction === 'Sell'
-              ? Number((getAssetBasePrice(currentIdea.symbol) * 1.004).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
-              : Number((getAssetBasePrice(currentIdea.symbol) * 0.996).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2)))
+              ? Number((currentQuote.price * 1.004).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+              : Number((currentQuote.price * 0.996).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2)))
           }
           takeProfit={
             currentIdea.direction === 'Sell'
-              ? Number((getAssetBasePrice(currentIdea.symbol) * 0.985).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
-              : Number((getAssetBasePrice(currentIdea.symbol) * 1.015).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+              ? Number((currentQuote.price * 0.985).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+              : Number((currentQuote.price * 1.015).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
           }
           timeframe="15m"
           macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : 'Bearish'}

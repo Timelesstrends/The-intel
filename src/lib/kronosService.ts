@@ -1,7 +1,7 @@
 /**
  * Kronos Financial Foundation Model Service & Quantitative Monte Carlo Engine
- * Based on the shiyu-coder/Kronos financial market K-line foundation model architecture.
  */
+import { getLiveAssetPrice } from './marketPriceService';
 
 export interface KronosForecastPoint {
   step: number;
@@ -113,19 +113,11 @@ export function saveKronosBridgeConfig(config: Partial<KronosBridgeConfig>): Kro
 }
 
 /**
- * Generate asset price reference if live quotes unavailable
+ * Generate asset price reference using live / 1D relayed market feeds
+ * with fallback to calibrated 2026 realistic baselines (~4,132 Gold, ~27,115 Nasdaq)
  */
 export function getAssetBasePrice(asset: string): number {
-  const clean = asset.toUpperCase().replace(/[\s\/-]/g, '');
-  if (clean.includes('XAU') || clean.includes('GOLD')) return 2735.4;
-  if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ')) return 20450.0;
-  if (clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI')) return 42180.0;
-  if (clean.includes('EURUSD')) return 1.0865;
-  if (clean.includes('GBPUSD')) return 1.2940;
-  if (clean.includes('USDJPY')) return 152.8;
-  if (clean.includes('DXY') || clean.includes('DOLLAR')) return 104.25;
-  if (clean.includes('BTC')) return 69500.0;
-  return 100.0;
+  return getLiveAssetPrice(asset);
 }
 
 /**

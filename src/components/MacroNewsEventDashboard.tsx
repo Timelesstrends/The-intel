@@ -915,11 +915,10 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
             onLogTrade={(setup) => {
               if (onLogMacroTrade) {
                 onLogMacroTrade({
-                  eventId: selectedEvent.id,
-                  eventTitle: setup.asset,
+                  asset: setup.asset,
                   direction: setup.direction,
-                  macroScore: analysis.totalScore,
-                  rationale: setup.notes
+                  notes: setup.notes,
+                  riskReward: setup.riskReward || '1:2.5'
                 });
               }
             }}
@@ -2480,7 +2479,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">
-                  4. Three-Scenario Pre/Post-Release Playbook (Phase 4 · Pages 49–51: «Never create only one forecast. Create three.»)
+                  Pre/Post-Release Playbook
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

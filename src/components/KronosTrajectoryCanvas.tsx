@@ -4,8 +4,10 @@ import {
   fetchKronosTrajectoryForecast,
   KronosForecastResult,
   KronosForecastPoint,
-  getKronosBridgeConfig
+  getKronosBridgeConfig,
+  getAssetBasePrice
 } from '../lib/kronosService';
+import { getLiveMarketQuote, subscribeToMarketQuotes } from '../lib/marketPriceService';
 
 interface KronosTrajectoryCanvasProps {
   asset?: string;
@@ -19,30 +21,76 @@ interface KronosTrajectoryCanvasProps {
 
 export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
   asset = 'XAUUSD',
-  currentPrice = 2735.4,
+  currentPrice: initialCurrentPrice,
   macroBias = 'Neutral',
   surpriseDelta = 0,
   regime = 'GOLDILOCKS',
   compact = false,
   onSelectSafeStopLoss
 }) => {
+  const [selectedAsset, setSelectedAsset] = useState<string>(asset);
   const [timeframe, setTimeframe] = useState<'5m' | '15m' | '1h' | '4h' | '1D'>('15m');
   const [horizonBars, setHorizonBars] = useState<number>(24);
   const [showSamplePaths, setShowSamplePaths] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
   const [forecast, setForecast] = useState<KronosForecastResult | null>(null);
   const [hoveredPoint, setHoveredPoint] = useState<KronosForecastPoint | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(700);
+  const [quotesTick, setQuotesTick] = useState<number>(0);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Subscribe to live / 1D relayed market quote updates
+  useEffect(() => {
+    return subscribeToMarketQuotes(() => {
+      setQuotesTick((t) => t + 1);
+    });
+  }, []);
+
+  // Sync prop asset if changed from outside
+  useEffect(() => {
+    setSelectedAsset(asset);
+  }, [asset]);
+
+  // Compute effective current price for selected asset using live/relayed feeds
+  const effectiveCurrentPrice = useMemo(() => {
+    const livePrice = getAssetBasePrice(selectedAsset);
+    if (selectedAsset === asset && typeof initialCurrentPrice === 'number' && initialCurrentPrice > 0) {
+      // Guard against old 2024 stale prices passed from outdated props (e.g. Gold under 3500)
+      if (selectedAsset.toUpperCase().includes('XAU') && initialCurrentPrice < 3500) return livePrice;
+      if (selectedAsset.toUpperCase().includes('US100') && initialCurrentPrice < 22000) return livePrice;
+      if (selectedAsset.toUpperCase().includes('US30') && initialCurrentPrice < 45000) return livePrice;
+      return initialCurrentPrice;
+    }
+    return livePrice;
+  }, [selectedAsset, asset, initialCurrentPrice, quotesTick]);
+
+  // Observe container dimensions for 100% responsive D3 SVG redraw
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const updateSize = () => {
+      if (containerRef.current) {
+        const w = containerRef.current.clientWidth;
+        if (w > 0) setContainerWidth(w);
+      }
+    };
+    updateSize();
+
+    const ro = new ResizeObserver(() => {
+      updateSize();
+    });
+    ro.observe(containerRef.current);
+    return () => ro.disconnect();
+  }, []);
 
   // Fetch forecast data when inputs change
   const loadForecast = async () => {
     setLoading(true);
     try {
       const res = await fetchKronosTrajectoryForecast({
-        asset,
-        currentPrice,
+        asset: selectedAsset,
+        currentPrice: effectiveCurrentPrice,
         timeframe,
         horizonBars,
         macroBias,
@@ -59,18 +107,18 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
 
   useEffect(() => {
     loadForecast();
-  }, [asset, currentPrice, timeframe, horizonBars, macroBias, surpriseDelta, regime]);
+  }, [selectedAsset, effectiveCurrentPrice, timeframe, horizonBars, macroBias, surpriseDelta, regime]);
 
   // Render D3 SVG visualization
   useEffect(() => {
     if (!svgRef.current || !containerRef.current || !forecast || forecast.forecastPoints.length === 0) return;
 
     const container = containerRef.current;
-    const width = container.clientWidth || 700;
+    const width = Math.max(300, containerWidth || container.clientWidth || 700);
     const height = compact ? 260 : 360;
     const margin = { top: 24, right: 65, bottom: 34, left: 65 };
-    const innerWidth = width - margin.left - margin.right;
-    const innerHeight = height - margin.top - margin.bottom;
+    const innerWidth = Math.max(100, width - margin.left - margin.right);
+    const innerHeight = Math.max(100, height - margin.top - margin.bottom);
 
     const svg = d3.select(svgRef.current);
     svg.selectAll('*').remove();
@@ -92,7 +140,8 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       .domain([0, points.length - 1])
       .range([0, innerWidth]);
 
-    const allPrices: number[] = [];
+    const anchorPrice = forecast.currentPrice || effectiveCurrentPrice;
+    const allPrices: number[] = [anchorPrice];
     points.forEach((p) => {
       allPrices.push(p.upperExtreme, p.lowerExtreme, p.p10, p.p90, p.p50);
     });
@@ -102,9 +151,9 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       });
     }
 
-    const minPrice = d3.min(allPrices) || currentPrice * 0.98;
-    const maxPrice = d3.max(allPrices) || currentPrice * 1.02;
-    const pricePadding = (maxPrice - minPrice) * 0.08;
+    const minPrice = d3.min(allPrices) || anchorPrice * 0.98;
+    const maxPrice = d3.max(allPrices) || anchorPrice * 1.02;
+    const pricePadding = Math.max((maxPrice - minPrice) * 0.08, anchorPrice * 0.002);
 
     const yScale = d3
       .scaleLinear()
@@ -126,7 +175,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       .attr('stroke-width', 1);
 
     // Current Price Baseline
-    const currentY = yScale(currentPrice);
+    const currentY = yScale(anchorPrice);
     g.append('line')
       .attr('x1', 0)
       .attr('x2', innerWidth)
@@ -143,7 +192,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       .attr('font-size', '10px')
       .attr('font-family', 'monospace')
       .attr('font-weight', '600')
-      .text(currentPrice.toFixed(2));
+      .text(anchorPrice.toFixed(2));
 
     // Outer Percentile Fan: P10 to P90
     const areaOuter = d3
@@ -253,7 +302,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       .y((d) => yScale(d.p50))
       .curve(d3.curveMonotoneX);
 
-    const isBullish = (points[points.length - 1]?.p50 || 0) >= currentPrice;
+    const isBullish = (points[points.length - 1]?.p50 || 0) >= anchorPrice;
     const medianColor = isBullish ? '#10B981' : '#F43F5E';
 
     g.append('path')
@@ -282,7 +331,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
         .attr('font-size', '9px')
         .attr('font-family', 'monospace')
         .attr('font-weight', '700')
-        .text(`SL ${forecast.metrics.recommendedSafeStopLoss.toFixed(2)}`);
+        .text(`SL ${forecast.metrics.recommendedSafeStopLoss.toFixed(selectedAsset.includes('EUR') ? 4 : 2)}`);
     }
 
     // Axes
@@ -294,7 +343,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
     const yAxis = d3
       .axisLeft(yScale)
       .ticks(6)
-      .tickFormat((d) => Number(d).toFixed(asset.includes('EUR') ? 4 : 1));
+      .tickFormat((d) => Number(d).toFixed(selectedAsset.includes('EUR') ? 4 : 1));
 
     const gX = g
       .append('g')
@@ -361,19 +410,20 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
         focusLine.style('display', 'none');
         focusDot.style('display', 'none');
       });
-  }, [forecast, showSamplePaths, compact]);
+  }, [forecast, showSamplePaths, compact, containerWidth]);
 
   const p50Change = useMemo(() => {
     if (!forecast || !forecast.forecastPoints.length) return 0;
     const end = forecast.forecastPoints[forecast.forecastPoints.length - 1].p50;
-    return Number((((end - currentPrice) / currentPrice) * 100).toFixed(2));
-  }, [forecast, currentPrice]);
+    const base = forecast.currentPrice || effectiveCurrentPrice;
+    return Number((((end - base) / base) * 100).toFixed(2));
+  }, [forecast, effectiveCurrentPrice]);
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-none overflow-hidden">
       {/* Top Header Bar */}
       <div className="flex flex-wrap items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800 gap-2">
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center space-x-2 flex-wrap gap-y-1">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
           <span className="text-xs font-mono font-bold tracking-wider text-slate-100 uppercase">
             Kronos Neural Trajectory
@@ -386,8 +436,41 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
           </span>
         </div>
 
-        {/* Timeframe & Horizon Controls */}
-        <div className="flex items-center space-x-1">
+        {/* Controls: Asset Switcher, Timeframe & Horizon */}
+        <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
+          {/* Quick Asset Switcher */}
+          <div className="flex bg-slate-900 border border-slate-800 p-0.5">
+            {[
+              { id: 'XAUUSD', label: 'GOLD' },
+              { id: 'US100', label: 'NQ' },
+              { id: 'US30', label: 'DOW' },
+              { id: 'EURUSD', label: 'EUR' },
+              { id: 'BTCUSD', label: 'BTC' }
+            ].map((a) => {
+              const q = getLiveMarketQuote(a.id);
+              const isSelected =
+                selectedAsset.toUpperCase().includes(a.id.replace('USD', '')) ||
+                (a.id === 'US100' && selectedAsset.toUpperCase().includes('NAS'));
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => setSelectedAsset(a.id)}
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold transition-colors flex items-center gap-1 ${
+                    isSelected
+                      ? 'bg-indigo-900/90 text-indigo-200 border-b border-indigo-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{a.label}</span>
+                  <span className="text-[9px] font-normal opacity-80">
+                    {q.symbol.includes('EUR') ? q.price.toFixed(4) : Math.round(q.price)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Timeframe Pills */}
           <div className="flex bg-slate-900 border border-slate-800 p-0.5">
             {(['5m', '15m', '1h', '4h', '1D'] as const).map((tf) => (
@@ -471,11 +554,11 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
               <span className="text-slate-400">Delta vs Spot:</span>
               <span
                 className={`text-right font-bold ${
-                  hoveredPoint.p50 >= currentPrice ? 'text-emerald-400' : 'text-rose-400'
+                  hoveredPoint.p50 >= effectiveCurrentPrice ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {hoveredPoint.p50 >= currentPrice ? '+' : ''}
-                {(((hoveredPoint.p50 - currentPrice) / currentPrice) * 100).toFixed(2)}%
+                {hoveredPoint.p50 >= effectiveCurrentPrice ? '+' : ''}
+                {(((hoveredPoint.p50 - effectiveCurrentPrice) / effectiveCurrentPrice) * 100).toFixed(2)}%
               </span>
             </div>
           </div>
