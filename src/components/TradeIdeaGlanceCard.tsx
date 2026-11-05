@@ -18,6 +18,8 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
+import { KronosRiskAuditor } from './KronosRiskAuditorModal';
+import { getAssetBasePrice } from '../lib/kronosService';
 
 export interface TradeIdeaSetup {
   symbol: string;
@@ -143,6 +145,8 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 }) => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NASDAQ');
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
+  const [isAuditorOpen, setIsAuditorOpen] = useState<boolean>(false);
+  const [safeStopLoss, setSafeStopLoss] = useState<number | null>(null);
 
   const baseIdea = PRESET_IDEAS.find((i) => i.symbol === selectedSymbol) || PRESET_IDEAS[0];
 
@@ -189,10 +193,11 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
   const handleLogClick = () => {
     if (onLogTrade && currentIdea.direction !== 'Wait') {
+      const kronosNote = safeStopLoss ? ` | [Kronos SL: ${safeStopLoss} verified outside noise]` : '';
       onLogTrade({
         asset: currentIdea.displayName,
         direction: currentIdea.direction,
-        notes: `Context Edge: ${currentIdea.headlineThesis} | Pattern: ${currentIdea.structuralPattern} | Invalidation: ${currentIdea.invalidationContext}`,
+        notes: `Context Edge: ${currentIdea.headlineThesis} | Pattern: ${currentIdea.structuralPattern} | Invalidation: ${currentIdea.invalidationContext}${kronosNote}`,
         riskReward: '1:2.5'
       });
     }
@@ -469,7 +474,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
         {/* Row 5: Action Buttons */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {currentIdea.direction !== 'Wait' ? (
               <button
                 type="button"
@@ -483,6 +488,22 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-semibold">
                 Sidelines Advised: No action required
               </div>
+            )}
+
+            {currentIdea.direction !== 'Wait' && (
+              <button
+                type="button"
+                onClick={() => setIsAuditorOpen(true)}
+                className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
+                  safeStopLoss
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                    : 'bg-indigo-950/40 hover:bg-indigo-950/70 border-indigo-700/60 text-indigo-300'
+                }`}
+                title="Run Kronos 500 Monte Carlo liquidity sweep & noise audit"
+              >
+                <Shield className="w-3.5 h-3.5 text-indigo-400" />
+                <span>{safeStopLoss ? `Safe SL: ${safeStopLoss}` : 'Kronos Noise Audit'}</span>
+              </button>
             )}
 
             {onOpenCheatSheet && (
@@ -509,6 +530,33 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           )}
         </div>
       </div>
+
+      {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
+      {isAuditorOpen && (
+        <KronosRiskAuditor
+          asset={currentIdea.symbol}
+          direction={currentIdea.direction === 'Sell' ? 'Sell' : 'Buy'}
+          entryPrice={getAssetBasePrice(currentIdea.symbol)}
+          stopLoss={
+            safeStopLoss ||
+            (currentIdea.direction === 'Sell'
+              ? Number((getAssetBasePrice(currentIdea.symbol) * 1.004).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+              : Number((getAssetBasePrice(currentIdea.symbol) * 0.996).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2)))
+          }
+          takeProfit={
+            currentIdea.direction === 'Sell'
+              ? Number((getAssetBasePrice(currentIdea.symbol) * 0.985).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+              : Number((getAssetBasePrice(currentIdea.symbol) * 1.015).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
+          }
+          timeframe="15m"
+          macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : 'Bearish'}
+          onApplySafeStop={(safeSl) => {
+            setSafeStopLoss(safeSl);
+            setIsAuditorOpen(false);
+          }}
+          onClose={() => setIsAuditorOpen(false)}
+        />
+      )}
     </div>
   );
 };

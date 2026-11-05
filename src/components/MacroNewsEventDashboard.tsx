@@ -43,6 +43,8 @@ import { getInitialSynthesizedLiveFeed } from '../lib/fallbacks';
 import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
 import { DisplayPreferences } from './DisplaySettingsModal';
+import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
+import { KronosConfigPanel } from './KronosConfigPanel';
 
 function getTodayDateStr(): string {
   const d = new Date();
@@ -2509,6 +2511,50 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
               </div>
             </div>
 
+            {/* KRONOS FINANCIAL FOUNDATION MODEL: PROBABILISTIC K-LINE TRAJECTORY FAN CHART */}
+            <div className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b border-white/10 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="text-xs font-bold text-white uppercase tracking-wider font-mono">
+                    Kronos Neural Trajectory & Volatility Fan Chart (shiyu-coder/Kronos)
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 bg-indigo-950/80 text-indigo-300 border border-indigo-800">
+                    K-Line Foundation Model
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  Conditioned on {selectedEvent.shortName} Print ({simulatedActual !== null ? simulatedActual : analysis.effectiveActual}{selectedEvent.unit}) & {analysis.impliedRegime} Regime
+                </span>
+              </div>
+              <KronosTrajectoryCanvas
+                asset={
+                  selectedEvent.code === 'NFP' || selectedEvent.code === 'CPI' || selectedEvent.code === 'FOMC'
+                    ? 'XAUUSD'
+                    : selectedEvent.code === 'GDP' || selectedEvent.code === 'RETAIL'
+                    ? 'US100'
+                    : 'XAUUSD'
+                }
+                currentPrice={
+                  selectedEvent.code === 'GDP' || selectedEvent.code === 'RETAIL'
+                    ? selectedEvent.crossMarket.nasdaq.after
+                    : selectedEvent.crossMarket.gold.after
+                }
+                macroBias={
+                  analysis.overallReactionBias === 'HAWKISH'
+                    ? 'Bearish'
+                    : analysis.overallReactionBias === 'DOVISH'
+                    ? 'Bullish'
+                    : 'Neutral'
+                }
+                surpriseDelta={analysis.surpriseDelta}
+                regime={analysis.impliedRegime}
+                onSelectSafeStopLoss={(safeSl) => {
+                  console.log(`[Kronos] Selected Safe Stop Loss: ${safeSl}`);
+                }}
+              />
+            </div>
+
             {/* 14-QUESTION MACRO EVENT DECISION FRAMEWORK (Page 32) + AI DESK BRIEF */}
             <div className="bg-black/30 border border-white/10 rounded-xl p-4 space-y-3">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 border-b border-white/10 pb-2.5">
@@ -3414,6 +3460,11 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                   </div>
                 ))}
               </div>
+            </div>
+
+            {/* CARD 6: Kronos Financial Foundation Model Bridge */}
+            <div className="md:col-span-2">
+              <KronosConfigPanel />
             </div>
           </div>
         </div>
