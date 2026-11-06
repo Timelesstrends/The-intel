@@ -115,4 +115,174 @@ h1, h2, h3, h4, h5, h6 {
   text-transform: uppercase;
 }
 
+/* ========================================================================== */
+/* LIGHT MODE THEME ARCHITECTURE (APP-WIDE)                                   */
+/* ========================================================================== */
+
+html.light-theme,
+body.light-theme,
+.light-theme {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+}
+
+.light-theme #app-main-viewport,
+.light-theme main {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+}
+
+/* Header in light mode */
+.light-theme header {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  border-bottom-color: #E2E8F0 !important;
+  box-shadow: 0 1px 12px rgba(0, 0, 0, 0.05) !important;
+}
+
+/* Dark surfaces converted to crisp clean cards */
+.light-theme .bg-\[\#07090E\],
+.light-theme .bg-\[\#0B0E14\],
+.light-theme .bg-\[\#0E131F\],
+.light-theme .bg-\[\#12151C\],
+.light-theme .bg-slate-950,
+.light-theme .bg-slate-950\/80,
+.light-theme .bg-slate-900,
+.light-theme .bg-card-bg,
+.light-theme .bg-black\/50,
+.light-theme .bg-black\/40,
+.light-theme .bg-black\/30 {
+  background-color: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  color: #0F172A !important;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.04) !important;
+}
+
+.light-theme .bg-gradient-to-br {
+  background-image: none !important;
+  background-color: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+}
+
+/* Borders */
+.light-theme .border-white\/10,
+.light-theme .border-white\/5,
+.light-theme .border-white\/20,
+.light-theme .border-white\/\[0\.08\],
+.light-theme .border-white\/\[0\.07\],
+.light-theme .border-white\/\[0\.06\],
+.light-theme .border-white\/\[0\.05\] {
+  border-color: #E2E8F0 !important;
+}
+
+/* Typography & contrasts */
+.light-theme .text-white {
+  color: #0F172A !important;
+}
+
+.light-theme .text-slate-100 {
+  color: #0F172A !important;
+}
+
+.light-theme .text-slate-200 {
+  color: #1E293B !important;
+}
+
+.light-theme .text-slate-300 {
+  color: #334155 !important;
+}
+
+.light-theme .text-slate-400 {
+  color: #64748B !important;
+}
+
+.light-theme .text-slate-500 {
+  color: #64748B !important;
+}
+
+/* Inputs, textareas, selects */
+.light-theme input,
+.light-theme select,
+.light-theme textarea {
+  background-color: #F8FAFC !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+}
+
+.light-theme input::placeholder,
+.light-theme textarea::placeholder {
+  color: #94A3B8 !important;
+}
+
+/* Neutral button chips */
+.light-theme .bg-white\/\[0\.04\],
+.light-theme .bg-white\/\[0\.03\],
+.light-theme .bg-white\/\[0\.02\],
+.light-theme .bg-white\/5 {
+  background-color: #F1F5F9 !important;
+  border-color: #E2E8F0 !important;
+  color: #334155 !important;
+}
+
+.light-theme .bg-white\/\[0\.08\],
+.light-theme .bg-white\/10 {
+  background-color: #E2E8F0 !important;
+  color: #0F172A !important;
+}
+
+/* Bottom floating bars */
+.light-theme #macro-navigation-bar,
+.light-theme #technical-navigation-bar,
+.light-theme #mobile-navigation-bar {
+  background-color: rgba(255, 255, 255, 0.95) !important;
+  border-top-color: #E2E8F0 !important;
+  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.06) !important;
+}
+
+.light-theme #macro-navigation-bar button,
+.light-theme #technical-navigation-bar button,
+.light-theme #mobile-navigation-bar button {
+  color: #64748B !important;
+}
+
+.light-theme #macro-navigation-bar button.text-white,
+.light-theme #technical-navigation-bar button.text-white,
+.light-theme #mobile-navigation-bar button.text-white {
+  color: #0F172A !important;
+  background-color: #F1F5F9 !important;
+}
+
+/* Modals */
+.light-theme .fixed.inset-0 .bg-\[\#0E131F\],
+.light-theme .fixed.inset-0 .bg-\[\#0B0E14\] {
+  background-color: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  color: #0F172A !important;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Signal colors tuned for light backgrounds */
+.light-theme .text-emerald-400 {
+  color: #059669 !important;
+}
+.light-theme .text-rose-400 {
+  color: #E11D48 !important;
+}
+.light-theme .text-sky-400,
+.light-theme .text-sky-300 {
+  color: #0284C7 !important;
+}
+.light-theme .text-amber-400,
+.light-theme .text-amber-300 {
+  color: #D97706 !important;
+}
+.light-theme .text-\[\#B388FF\],
+.light-theme .text-\[\#D8B4FE\] {
+  color: #6D28D9 !important;
+}
+.light-theme .text-indigo-400,
+.light-theme .text-indigo-300 {
+  color: #4F46E5 !important;
+}
+
+
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Eye, Sliders, Shield, Calendar, Sparkles, Check, Volume2, VolumeX } from 'lucide-react';
+import { X, Eye, Sliders, Shield, Calendar, Sparkles, Check, Volume2, VolumeX, Sun, Moon } from 'lucide-react';
 
 export interface DisplayPreferences {
   isFocusMode: boolean;
@@ -7,6 +7,7 @@ export interface DisplayPreferences {
   onlyHighImpactEvents: boolean;
   hideDevLogs: boolean;
   soundEnabled: boolean;
+  theme: 'dark' | 'light';
 }
 
 interface DisplaySettingsModalProps {
@@ -39,8 +40,8 @@ export const DisplaySettingsModal: React.FC<DisplaySettingsModalProps> = ({
               <Sliders className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white tracking-tight">Display & Declutter Settings</h3>
-              <p className="text-[11px] text-slate-400">Tailor visual density and hide data you don't need</p>
+              <h3 className="text-sm font-bold text-white tracking-tight">Display & Theme Settings</h3>
+              <p className="text-[11px] text-slate-400">Tailor color theme, visual density, and notifications</p>
             </div>
           </div>
           <button
@@ -54,7 +55,56 @@ export const DisplaySettingsModal: React.FC<DisplaySettingsModalProps> = ({
 
         {/* Content */}
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-          {/* Preset Selector */}
+          {/* Theme Mode Selector (Dark vs Light) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-white block">Theme & Color Palette</label>
+              <span className="text-[10px] font-mono text-[#B388FF] uppercase font-bold">App-Wide</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ theme: 'dark' })}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                  preferences.theme !== 'light'
+                    ? 'bg-[#7C4DFF]/15 border-[#7C4DFF]/40 text-white shadow-sm ring-1 ring-[#7C4DFF]/50'
+                    : 'bg-white/[0.02] border-white/[0.06] text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Dark Terminal</span>
+                  </span>
+                  {preferences.theme !== 'light' && <Check className="w-3.5 h-3.5 text-[#B388FF]" />}
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                  Midnight palette (#07090E) with high-contrast glowing indicators for trading rooms.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ theme: 'light' })}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                  preferences.theme === 'light'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-white shadow-sm ring-1 ring-amber-500/50'
+                    : 'bg-white/[0.02] border-white/[0.06] text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Light Desk</span>
+                  </span>
+                  {preferences.theme === 'light' && <Check className="w-3.5 h-3.5 text-amber-400" />}
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                  Crisp daylight theme with clean white surfaces and light TradingView charts.
+                </p>
+              </button>
+            </div>
+          </div>
           <div className="space-y-2">
             <label className="text-xs font-semibold text-white block">Workspace Experience Mode</label>
             <div className="grid grid-cols-2 gap-2.5">

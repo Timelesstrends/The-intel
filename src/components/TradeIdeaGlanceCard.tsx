@@ -314,57 +314,57 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
   };
 
   return (
-    <div className="bg-gradient-to-br from-[#12151C] to-[#0A0C10] border border-white/10 rounded-2xl p-4 sm:p-5 relative overflow-hidden shadow-[0_8px_32px_rgba(0,0,0,0.4)] space-y-4">
+    <div className="bg-gradient-to-br from-[#12151C] to-[#0A0C10] border border-white/10 rounded-2xl p-3 sm:p-5 relative overflow-hidden shadow-[0_8px_32px_rgba(0,0,0,0.4)] space-y-3 sm:space-y-4">
       {/* Decorative subtle ambient glows */}
       <div className="absolute top-0 right-0 w-64 h-64 bg-[radial-gradient(ellipse_at_top_right,rgba(124,77,255,0.08)_0%,transparent_70%)] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-48 h-48 bg-[radial-gradient(ellipse_at_bottom_left,rgba(34,197,94,0.05)_0%,transparent_70%)] pointer-events-none" />
 
       {/* Top Header Bar: Section Identity + Mode Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 relative z-10">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-[#B388FF] bg-[#7C4DFF]/15 border border-[#7C4DFF]/30 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+            <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-[#B388FF] bg-[#7C4DFF]/15 border border-[#7C4DFF]/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
               <Zap className="w-3 h-3 text-[#B388FF]" />
-              Situation Context Edge Today
+              Macro Context Edge
             </span>
             <span className="text-[11px] font-mono text-emerald-400 font-semibold flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Live Institutional Bias
+              Live Bias
             </span>
           </div>
-          <h2 className="text-base sm:text-lg font-bold text-white mt-1 tracking-tight">
+          <h2 className="text-sm sm:text-lg font-bold text-white mt-1 tracking-tight">
             High-Conviction Directional Context & Playbook
           </h2>
-          <p className="text-xs text-slate-400 font-medium">
+          <p className="hidden sm:block text-xs text-slate-400 font-medium">
             Macroeconomic regime drivers, structural order-flow patterns, and behavioral safeguards — without broker CFD price discrepancies.
           </p>
         </div>
 
         {/* View Mode Switcher + Collapse Toggle Pill */}
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-1.5 self-start sm:self-auto">
           {onToggleMode && (
-            <div className="flex items-center gap-1.5 bg-black/40 border border-white/10 p-1 rounded-xl">
+            <div className="flex items-center gap-1 bg-black/40 border border-white/10 p-0.5 rounded-xl">
               <button
                 type="button"
                 onClick={onToggleMode}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1 ${
                   isSimpleMode
                     ? 'bg-[#7C4DFF] text-white shadow-sm'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <span>⚡ Simple View</span>
+                <span>⚡ Simple</span>
               </button>
               <button
                 type="button"
                 onClick={onToggleMode}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold rounded-lg transition cursor-pointer flex items-center gap-1 ${
                   !isSimpleMode
                     ? 'bg-[#7C4DFF] text-white shadow-sm'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <span>🔬 Pro Terminal</span>
+                <span>🔬 Pro</span>
               </button>
             </div>
           )}
@@ -372,7 +372,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           <button
             type="button"
             onClick={() => setIsCollapsed(!isCollapsed)}
-            className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1 shrink-0"
+            className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] sm:text-xs font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1 shrink-0"
             title={isCollapsed ? "Expand Full 4-Pillar Playbook" : "Collapse to Compact Summary"}
           >
             <span>{isCollapsed ? "Expand" : "Collapse"}</span>
@@ -381,20 +381,20 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
         </div>
       </div>
 
-      {/* Live Market Condition Dynamic Pulse Bar */}
-      <div className="bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2.5 relative z-10 font-mono">
+      {/* Live Market Condition Dynamic Pulse Bar (Compact on Mobile) */}
+      <div className="bg-black/50 border border-white/10 rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs flex flex-wrap items-center justify-between gap-1.5 sm:gap-2.5 relative z-10 font-mono">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" />
-          <span className="text-emerald-400 font-bold text-[11px]">
-            MARKET CONDITIONS LIVE & SYNCING
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse inline-block" />
+          <span className="text-emerald-400 font-bold text-[10px] sm:text-[11px]">
+            MARKET CONDITIONS LIVE
           </span>
           <span className="text-slate-500 text-[10px]">|</span>
-          <span className="text-slate-300 text-[11px]">
+          <span className="text-slate-300 text-[10px] sm:text-[11px]">
             Regime: <span className="text-[#B388FF] font-bold">{liveContext?.activeRegime || 'REFLATION'}</span>
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-slate-300">
+        <div className="flex items-center gap-2 sm:gap-3 text-[10px] sm:text-[11px] text-slate-300 flex-wrap">
           <span>
             10Y Real:{' '}
             <span className={`font-bold ${(liveContext?.realYieldBps ?? -4) <= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -411,20 +411,17 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             Fed Cut Odds:{' '}
             <span className="font-bold text-[#B388FF]">{liveContext?.fedProbCut ?? 58}%</span>
           </span>
-          <span className="text-[10px] text-slate-500 hidden sm:inline">
-            (Auto-updates info & tell every 15s)
-          </span>
         </div>
       </div>
 
       {/* Live / 1-Day Relayed Real Market Quote Banner */}
-      <div className="bg-slate-950/80 border border-indigo-500/30 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs relative z-10 font-mono shadow-sm">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 bg-indigo-500/10 border border-indigo-500/30 px-2 py-0.5 rounded text-[11px] font-bold text-indigo-300">
+      <div className="bg-slate-950/80 border border-indigo-500/30 rounded-xl px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs relative z-10 font-mono shadow-sm">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <div className="flex items-center gap-1 bg-indigo-500/10 border border-indigo-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold text-indigo-300">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
-            <span>REAL-TIME / 1D RELAY</span>
+            <span>RELAY</span>
           </div>
-          <span className="text-white font-bold text-sm">
+          <span className="text-white font-bold text-xs sm:text-sm">
             {currentIdea.displayName}:{' '}
             <span className="text-emerald-400 font-extrabold">
               {currentQuote.symbol.includes('EUR') || currentQuote.symbol.includes('GBP')
@@ -433,14 +430,14 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             </span>
           </span>
           <span
-            className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+            className={`text-[10px] sm:text-[11px] font-bold px-1.5 py-0.5 rounded ${
               currentQuote.changePct >= 0
                 ? 'text-emerald-400 bg-emerald-500/10'
                 : 'text-rose-400 bg-rose-500/10'
             }`}
           >
             {currentQuote.changePct >= 0 ? '+' : ''}
-            {currentQuote.changePct}% (24h)
+            {currentQuote.changePct}%
           </span>
           {currentQuote.source === 'CUSTOM_OVERRIDE' && (
             <span className="text-[10px] text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
@@ -449,7 +446,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {isEditingPrice ? (
             <div className="flex items-center gap-1">
               <input
@@ -457,8 +454,8 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
                 step="any"
                 value={customInputPrice}
                 onChange={(e) => setCustomInputPrice(e.target.value)}
-                placeholder="Enter broker price"
-                className="w-28 px-2 py-0.5 bg-slate-900 border border-indigo-500/50 rounded text-xs text-white font-mono focus:outline-none"
+                placeholder="Enter price"
+                className="w-20 sm:w-28 px-2 py-0.5 bg-slate-900 border border-indigo-500/50 rounded text-xs text-white font-mono focus:outline-none"
               />
               <button
                 type="button"
@@ -470,40 +467,32 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               <button
                 type="button"
                 onClick={() => setIsEditingPrice(false)}
-                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px] cursor-pointer"
+                className="px-1.5 py-0.5 bg-slate-800 text-slate-300 rounded text-[11px] cursor-pointer"
               >
-                Cancel
+                ✕
               </button>
-              {currentQuote.source === 'CUSTOM_OVERRIDE' && (
-                <button
-                  type="button"
-                  onClick={handleResetCustomPrice}
-                  className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-rose-400 underline cursor-pointer"
-                >
-                  Reset Feed
-                </button>
-              )}
             </div>
           ) : (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => {
                   setCustomInputPrice(String(currentQuote.price));
                   setIsEditingPrice(true);
                 }}
-                className="px-2 py-1 bg-white/5 hover:bg-white/10 border border-white/10 rounded text-[11px] font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1"
-                title="Manually match your broker's specific CFD/Futures contract quote"
+                className="px-2 py-1 bg-white/5 hover:bg-white/10 border border-white/10 rounded text-[10px] sm:text-[11px] font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1"
+                title="Match your broker's specific TradingView/CFD quote"
               >
                 <Sliders className="w-3 h-3 text-slate-400" />
-                <span>Match Broker CFD</span>
+                <span className="hidden sm:inline">Match Broker CFD</span>
+                <span className="sm:hidden">Match CFD</span>
               </button>
               <button
                 type="button"
                 onClick={handleManualRefreshQuotes}
                 disabled={isSyncingQuotes}
                 className="p-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
-                title="Sync live / 1D relayed market quotes"
+                title="Refresh live quotes"
               >
                 <RefreshCw className={`w-3 h-3 ${isSyncingQuotes ? 'animate-spin text-indigo-400' : ''}`} />
               </button>

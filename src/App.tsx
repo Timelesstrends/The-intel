@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import InteractiveApp from './components/InteractiveApp';
 import { MacroNewsEventDashboard } from './components/MacroNewsEventDashboard';
+import { TechnicalTerminalDashboard } from './components/TechnicalTerminalDashboard';
 import { Trade, UserProfile } from './types';
-import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw, Volume2, VolumeX, Search, BookOpen, Sliders, Sparkles } from 'lucide-react';
+import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw, Volume2, VolumeX, Search, BookOpen, Sliders, Sparkles, BarChart3, Sun, Moon } from 'lucide-react';
 import { DisplaySettingsModal, DisplayPreferences } from './components/DisplaySettingsModal';
 
 export default function App() {
   const [lossCounterIntervention, setLossCounterIntervention] = useState<Trade | null>(null);
-  const [workspaceMode, setWorkspaceMode] = useState<'macro_terminal' | 'behavioral_guard'>('macro_terminal');
+  const [workspaceMode, setWorkspaceMode] = useState<'macro_terminal' | 'technical_terminal' | 'behavioral_guard'>('macro_terminal');
   const [toastNotification, setToastNotification] = useState<string | null>(null);
   const [macroLockNotice, setMacroLockNotice] = useState<string | null>(null);
   const [isGlobalSyncing, setIsGlobalSyncing] = useState<boolean>(false);
@@ -19,6 +20,7 @@ export default function App() {
   const [displayPreferences, setDisplayPreferences] = useState<DisplayPreferences>(() => {
     try {
       const raw = localStorage.getItem('trademind_display_prefs');
+      const savedTheme = (localStorage.getItem('trademind_theme') as 'dark' | 'light') || 'dark';
       if (raw) {
         const parsed = JSON.parse(raw);
         return {
@@ -26,7 +28,8 @@ export default function App() {
           showMarketTicker: parsed.showMarketTicker ?? false,
           onlyHighImpactEvents: parsed.onlyHighImpactEvents ?? true,
           hideDevLogs: parsed.hideDevLogs ?? true,
-          soundEnabled: parsed.soundEnabled ?? (localStorage.getItem('trademind_sound') !== 'false')
+          soundEnabled: parsed.soundEnabled ?? (localStorage.getItem('trademind_sound') !== 'false'),
+          theme: parsed.theme ?? savedTheme
         };
       }
     } catch {}
@@ -36,7 +39,8 @@ export default function App() {
       showMarketTicker: false,
       onlyHighImpactEvents: true,
       hideDevLogs: true,
-      soundEnabled: localStorage.getItem('trademind_sound') !== 'false'
+      soundEnabled: localStorage.getItem('trademind_sound') !== 'false',
+      theme: (localStorage.getItem('trademind_theme') as 'dark' | 'light') || 'dark'
     };
   });
 
@@ -146,6 +150,26 @@ export default function App() {
 
   const isGuestProfile = !activeProfile || activeProfile.userId === 'u_guest' || activeProfile.userId === 'u1';
 
+  // Apply light-theme class to HTML root element whenever theme changes
+  useEffect(() => {
+    const isLight = displayPreferences.theme === 'light';
+    if (isLight) {
+      document.documentElement.classList.add('light-theme');
+      document.documentElement.setAttribute('data-theme', 'light');
+    } else {
+      document.documentElement.classList.remove('light-theme');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+    localStorage.setItem('trademind_theme', displayPreferences.theme);
+  }, [displayPreferences.theme]);
+
+  const handleToggleTheme = () => {
+    const nextTheme = displayPreferences.theme === 'light' ? 'dark' : 'light';
+    handleUpdateDisplayPreferences({ theme: nextTheme });
+    setToastNotification(nextTheme === 'light' ? '☀️ Switched to Light Desk Theme' : '🌙 Switched to Dark Terminal Theme');
+    setTimeout(() => setToastNotification(null), 3000);
+  };
+
   const handleToggleSound = () => {
     setSoundEnabled(prev => {
       const next = !prev;
@@ -162,6 +186,10 @@ export default function App() {
       if (updates.soundEnabled !== undefined) {
         localStorage.setItem('trademind_sound', String(updates.soundEnabled));
         setSoundEnabled(updates.soundEnabled);
+      }
+      if (updates.theme !== undefined) {
+        localStorage.setItem('trademind_theme', updates.theme);
+        window.dispatchEvent(new CustomEvent('trademind-theme-changed', { detail: updates.theme }));
       }
       if (updates.isFocusMode !== undefined) {
         localStorage.setItem('trademind_view_mode', updates.isFocusMode ? 'simple' : 'pro');
@@ -191,7 +219,8 @@ export default function App() {
       showMarketTicker: false,
       onlyHighImpactEvents: true,
       hideDevLogs: true,
-      soundEnabled: true
+      soundEnabled: true,
+      theme: 'dark'
     });
     setToastNotification("Display reset to clean Focus Mode defaults.");
     setTimeout(() => setToastNotification(null), 3000);
@@ -234,6 +263,30 @@ export default function App() {
                 title="Search & Quick Actions (⌘K)"
               >
                 <Search className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Quick Theme Toggle (Light / Dark) */}
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
+                title={displayPreferences.theme === 'light' ? "Switch to Dark Terminal" : "Switch to Light Desk"}
+              >
+                {displayPreferences.theme === 'light' ? (
+                  <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                )}
+              </button>
+
+              {/* Quick Settings Modal trigger */}
+              <button
+                type="button"
+                onClick={() => setIsDisplaySettingsOpen(true)}
+                className="p-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
+                title="Display & Theme Settings"
+              >
+                <Sliders className="w-3.5 h-3.5 text-slate-300" />
               </button>
 
               {/* Quick Audio Mute */}
@@ -283,31 +336,46 @@ export default function App() {
           {/* Zone 2: Segmented Workspace Switcher */}
           <nav
             aria-label="Workspace Mode"
-            className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center p-1 rounded-xl bg-white/[0.03] border border-white/[0.07]"
+            className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center p-0.5 sm:p-1 rounded-xl bg-white/[0.03] border border-white/[0.07]"
           >
             <button
               type="button"
               onClick={() => setWorkspaceMode('macro_terminal')}
-              className={`flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 workspaceMode === 'macro_terminal'
                   ? 'bg-[#7C4DFF] text-white shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Calendar className="w-3.5 h-3.5 shrink-0" />
-              <span>Macro Terminal</span>
+              <span className="hidden sm:inline">Macro Terminal</span>
+              <span className="sm:hidden">Macro</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('technical_terminal')}
+              className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMode === 'technical_terminal'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Technical Terminal</span>
+              <span className="sm:hidden">Technical</span>
             </button>
             <button
               type="button"
               onClick={() => setWorkspaceMode('behavioral_guard')}
-              className={`flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 workspaceMode === 'behavioral_guard'
                   ? 'bg-[#7C4DFF] text-white shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Shield className="w-3.5 h-3.5 shrink-0" />
-              <span>Guard & Journal</span>
+              <span className="hidden sm:inline">Guard & Journal</span>
+              <span className="sm:hidden">Guard</span>
             </button>
           </nav>
 
@@ -323,6 +391,30 @@ export default function App() {
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
               <span className="text-[10px] font-mono bg-white/10 px-1.5 py-0.2 rounded text-slate-300 font-bold">⌘K</span>
+            </button>
+
+            {/* Quick Theme Toggle (Light / Dark) */}
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              className="p-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-slate-300 hover:text-white transition cursor-pointer"
+              title={displayPreferences.theme === 'light' ? "Switch to Dark Terminal" : "Switch to Light Desk"}
+            >
+              {displayPreferences.theme === 'light' ? (
+                <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+              )}
+            </button>
+
+            {/* Display & Theme Settings Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setIsDisplaySettingsOpen(true)}
+              className="p-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] text-slate-300 hover:text-white transition cursor-pointer"
+              title="Display & Theme Settings"
+            >
+              <Sliders className="w-3.5 h-3.5 text-slate-300" />
             </button>
 
             {/* Quick Sound/Mute Toggle */}
@@ -341,6 +433,16 @@ export default function App() {
 
             {/* Cross-Workspace Seamless Bridge Pill */}
             {workspaceMode === 'macro_terminal' ? (
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('technical_terminal')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-semibold text-sky-300 hover:text-white transition cursor-pointer"
+                title="Jump directly to Technical Execution Terminal"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-sky-400" />
+                <span>Technical Terminal →</span>
+              </button>
+            ) : workspaceMode === 'technical_terminal' ? (
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('behavioral_guard')}
@@ -434,6 +536,12 @@ export default function App() {
               onUpdateDisplayPreferences={handleUpdateDisplayPreferences}
             />
           </div>
+        ) : workspaceMode === 'technical_terminal' ? (
+          <TechnicalTerminalDashboard
+            onLogTrade={handleLogMacroTrade}
+            onSwitchWorkspace={(mode) => setWorkspaceMode(mode)}
+            theme={displayPreferences.theme}
+          />
         ) : (
           <InteractiveApp
             key={activeProfile?.userId || 'logged_out'}

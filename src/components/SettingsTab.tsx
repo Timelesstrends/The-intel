@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   User, Shield, Key, Cpu, Download, RefreshCw, AlertTriangle, 
   Sparkles, CheckCircle2, Clock, Flame, ChevronRight, LogOut,
   Sliders, Info, HelpCircle, Save, Check, Search, X, ExternalLink, Link2, Award,
-  Volume2, Smartphone, Lock
+  Volume2, Smartphone, Lock, Sun, Moon
 } from 'lucide-react';
 import { UserProfile, CheckIn, Trade, EmotionType } from '../types';
 import { getScreenshot70Trades } from './screenshotTrades';
@@ -162,6 +162,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   });
 
   const [settingsNotice, setSettingsNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const [currentTheme, setCurrentTheme] = useState<'dark' | 'light'>(() => {
+    return (localStorage.getItem('trademind_theme') as 'dark' | 'light') || 'dark';
+  });
+
+  useEffect(() => {
+    const handleThemeChange = (e: any) => {
+      if (e.detail) setCurrentTheme(e.detail);
+    };
+    window.addEventListener('trademind-theme-changed', handleThemeChange);
+    return () => window.removeEventListener('trademind-theme-changed', handleThemeChange);
+  }, []);
+
+  const handleSwitchTheme = (nextTheme: 'dark' | 'light') => {
+    setCurrentTheme(nextTheme);
+    localStorage.setItem('trademind_theme', nextTheme);
+    const isLight = nextTheme === 'light';
+    if (isLight) {
+      document.documentElement.classList.add('light-theme');
+      document.documentElement.setAttribute('data-theme', 'light');
+    } else {
+      document.documentElement.classList.remove('light-theme');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+    window.dispatchEvent(new CustomEvent('trademind-theme-changed', { detail: nextTheme }));
+    triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
+    showNotice(`Switched application theme to ${nextTheme === 'light' ? 'Light Desk' : 'Dark Terminal'}.`);
+  };
 
   const showNotice = (message: string, type: 'success' | 'error' = 'success') => {
     setSettingsNotice({ type, message });
@@ -1212,6 +1240,65 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-white" />
                   <span>Start 7-Day Free Trial</span>
                 </button>
+              </div>
+
+              {/* THEME & COLOR PALETTE SETTINGS */}
+              <div className="bg-card-bg border border-border-color rounded-2xl p-5 space-y-4 shadow-xl text-left">
+                <div className="flex gap-2 items-center justify-between border-b border-border-color pb-3">
+                  <div className="flex items-center gap-2">
+                    <Sun className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-bold text-white uppercase tracking-wider font-mono">Theme & Appearance</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-[#B388FF] uppercase font-bold">App-Wide</span>
+                </div>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed font-sans">
+                  Select your preferred visual atmosphere. Theme applies across all terminal workspaces, widgets, and TradingView charts.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTheme('dark')}
+                    className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                      currentTheme !== 'light'
+                        ? 'bg-[#7C4DFF]/15 border-[#7C4DFF]/40 text-white shadow-sm ring-1 ring-[#7C4DFF]/50'
+                        : 'bg-black/30 border-white/5 text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white flex items-center gap-2">
+                        <Moon className="w-4 h-4 text-indigo-400" />
+                        <span>Dark Terminal</span>
+                      </span>
+                      {currentTheme !== 'light' && <Check className="w-4 h-4 text-[#B388FF]" />}
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-2 leading-snug">
+                      Institutional midnight (#07090E) with dark TradingView charts and illuminated metrics.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTheme('light')}
+                    className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                      currentTheme === 'light'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-white shadow-sm ring-1 ring-amber-500/50'
+                        : 'bg-black/30 border-white/5 text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white flex items-center gap-2">
+                        <Sun className="w-4 h-4 text-amber-400" />
+                        <span>Light Desk</span>
+                      </span>
+                      {currentTheme === 'light' && <Check className="w-4 h-4 text-amber-400" />}
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-2 leading-snug">
+                      High-contrast clean white theme (#F8FAFC) with light TradingView charts and crisp typography.
+                    </p>
+                  </button>
+                </div>
               </div>
 
               {/* PLAY STORE MOBILE INTEGRATION SETTINGS */}
