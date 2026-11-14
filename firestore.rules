@@ -1,17 +1,149 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserDoc(data, userId) {
+      return data is map
+        && data.keys().size() <= 40
+        && (!('userId' in data) || (data.userId is string && data.userId == userId && data.userId == request.auth.uid))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('experienceLevel' in data) || (data.experienceLevel is string && data.experienceLevel.size() <= 64))
+        && (!('tradingStyle' in data) || (data.tradingStyle is string && data.tradingStyle.size() <= 64))
+        && (!('preferredMarket' in data) || (data.preferredMarket is string && data.preferredMarket.size() <= 64))
+        && (!('tradingStrategy' in data) || (data.tradingStrategy is string && data.tradingStrategy.size() <= 200))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    function isValidTradingPlanDoc(data) {
+      return data is map
+        && data.keys().size() <= 20;
+    }
+
+    function isValidTradesDoc(data) {
+      return data is map
+        && data.keys().hasOnly(['trades'])
+        && data.trades is list
+        && data.trades.size() <= 5000;
+    }
+
+    function isValidCheckinsDoc(data) {
+      return data is map
+        && data.keys().hasOnly(['checkIns'])
+        && data.checkIns is list
+        && data.checkIns.size() <= 2000;
+    }
+
+    function isValidMacroStateDoc(data) {
+      return data is map
+        && data.keys().hasOnly([
+          'customScoresByEvent',
+          'checklistState',
+          'postReviewChecks',
+          'postLessonNote',
+          'accountSize',
+          'riskPercent',
+          'preEventAlertsEnabled',
+          'autoLockBeforeCritical',
+          'alertLeadMinutes',
+          'updatedAt'
+        ])
+        && (!('customScoresByEvent' in data) || (data.customScoresByEvent is map && data.customScoresByEvent.keys().size() <= 40))
+        && (!('checklistState' in data) || (data.checklistState is map && data.checklistState.keys().size() <= 60))
+        && (!('postReviewChecks' in data) || (data.postReviewChecks is map && data.postReviewChecks.keys().size() <= 20))
+        && (!('postLessonNote' in data) || (data.postLessonNote is string && data.postLessonNote.size() <= 1200))
+        && (!('accountSize' in data) || (data.accountSize is number && data.accountSize >= 0 && data.accountSize <= 1000000000))
+        && (!('riskPercent' in data) || (data.riskPercent is number && data.riskPercent >= 0.05 && data.riskPercent <= 25))
+        && (!('preEventAlertsEnabled' in data) || data.preEventAlertsEnabled is bool)
+        && (!('autoLockBeforeCritical' in data) || data.autoLockBeforeCritical is bool)
+        && (!('alertLeadMinutes' in data) || (data.alertLeadMinutes is number && data.alertLeadMinutes >= 1 && data.alertLeadMinutes <= 120))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidUserLockDoc(data) {
+      return data is map
+        && data.keys().hasOnly(['locked', 'reason', 'unlockAt', 'updatedAt'])
+        && data.locked is bool
+        && data.unlockAt is number
+        && data.unlockAt >= 0
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 64
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 300));
+    }
+
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserDoc(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidUserDoc(incoming(), userId)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('userId' in existing()) || incoming().userId == existing().userId);
+      allow delete: if isOwner(userId);
     }
+
     match /trading_plans/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidTradingPlanDoc(incoming());
+      allow update: if isOwner(userId) && isValidTradingPlanDoc(incoming());
+      allow delete: if isOwner(userId);
     }
+
     match /user_trades/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidTradesDoc(incoming());
+      allow update: if isOwner(userId) && isValidTradesDoc(incoming());
+      allow delete: if isOwner(userId);
     }
+
     match /user_checkins/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidCheckinsDoc(incoming());
+      allow update: if isOwner(userId) && isValidCheckinsDoc(incoming());
+      allow delete: if isOwner(userId);
+    }
+
+    match /macro_state/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidMacroStateDoc(incoming());
+      allow update: if isOwner(userId) && isValidMacroStateDoc(incoming());
+      allow delete: if isOwner(userId);
+    }
+
+    match /user_locks/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserLockDoc(incoming());
+      allow update: if isOwner(userId) && isValidUserLockDoc(incoming());
+      allow delete: if isOwner(userId);
     }
   }
 }

@@ -212,6 +212,7 @@ export function getInitialSynthesizedLiveFeed() {
     return {
       id: `live_feed_${ev.id || idx}`,
       matchedCoreId: ev.id,
+      currency: ev.country || 'USD',
       title: ev.title,
       period: ev.period || 'Current',
       sourceAgency: ev.sourceAgency || 'U.S. Bureau / Fed',

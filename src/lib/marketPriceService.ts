@@ -4,6 +4,7 @@
  * Nasdaq 100 Futures/Index, Dow Jones, FX Majors, Crypto) with local persistence
  * and user custom broker override support.
  */
+import { apiFetch } from './api';
 
 export interface MarketQuote {
   symbol: string;
@@ -24,14 +25,16 @@ export interface MarketQuotesMap {
 
 // Calibrated 2026 realistic baseline prices (updated to COMEX/TradingView current levels)
 export const CALIBRATED_2026_BASELINES: Record<string, { name: string; price: number; prevClose: number }> = {
-  XAUUSD: { name: 'Gold (XAU/USD)', price: 4132.30, prevClose: 4073.00 },
+  XAUUSD: { name: 'Gold (XAU/USD)', price: 4136.70, prevClose: 4162.30 },
   US100: { name: 'Nasdaq 100 (US100 / NQ)', price: 27115.50, prevClose: 28566.75 },
   US30: { name: 'Dow Jones (US30 / YM)', price: 52162.00, prevClose: 53503.00 },
   EURUSD: { name: 'Euro / US Dollar', price: 1.1238, prevClose: 1.1235 },
   GBPUSD: { name: 'British Pound / USD', price: 1.3470, prevClose: 1.3485 },
   USDJPY: { name: 'US Dollar / Japanese Yen', price: 158.38, prevClose: 157.95 },
-  DXY: { name: 'US Dollar Index', price: 101.45, prevClose: 101.57 },
+  DXY: { name: 'US Dollar Index', price: 102.29, prevClose: 101.93 },
   BTCUSD: { name: 'Bitcoin / US Dollar', price: 75950.00, prevClose: 80428.00 },
+  US02Y: { name: 'US 2Y Treasury Yield', price: 4.79, prevClose: 4.84 },
+  US10Y: { name: 'US 10Y Treasury Yield', price: 5.27, prevClose: 5.24 },
 };
 
 const STORAGE_KEY_QUOTES = 'trademind_market_quotes_v2';
@@ -121,6 +124,8 @@ export function normalizeSymbolKey(asset: string): string {
   if (clean.includes('USDJPY')) return 'USDJPY';
   if (clean.includes('DXY') || clean.includes('DOLLAR')) return 'DXY';
   if (clean.includes('BTC')) return 'BTCUSD';
+  if (clean.includes('US02Y') || clean.includes('US2Y') || clean === '2Y' || clean.includes('2YR') || clean.includes('2YEAR')) return 'US02Y';
+  if (clean.includes('US10Y') || clean.includes('US10') || clean === '10Y' || clean.includes('10YR') || clean.includes('10YEAR')) return 'US10Y';
   return clean;
 }
 
@@ -168,7 +173,7 @@ export function getAllMarketQuotes(): MarketQuotesMap {
  */
 export async function refreshMarketQuotes(): Promise<MarketQuotesMap> {
   try {
-    const res = await fetch('/api/live-market-prices');
+    const res = await apiFetch('/api/live-market-prices');
     if (!res.ok) {
       throw new Error(`Market quotes API returned HTTP ${res.status}`);
     }

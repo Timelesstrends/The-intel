@@ -4,6 +4,7 @@ import {
   saveKronosBridgeConfig,
   KronosBridgeConfig
 } from '../lib/kronosService';
+import { apiFetch } from '../lib/api';
 
 export const KronosConfigPanel: React.FC = () => {
   const [config, setConfig] = useState<KronosBridgeConfig>(getKronosBridgeConfig());
@@ -30,7 +31,7 @@ export const KronosConfigPanel: React.FC = () => {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await fetch(`/api/kronos-bridge-status?endpoint=${encodeURIComponent(config.endpoint)}`);
+      const res = await apiFetch(`/api/kronos-bridge-status?endpoint=${encodeURIComponent(config.endpoint)}`);
       const data = await res.json();
       if (data.success && data.status === 'connected') {
         setTestResult({

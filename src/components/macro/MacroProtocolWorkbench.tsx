@@ -30,6 +30,18 @@ import {
 } from '../../data/macroProtocolData';
 import { KronosRiskAuditor } from '../KronosRiskAuditorModal';
 import { getAssetBasePrice } from '../../lib/kronosService';
+import { CollapsiblePanel } from '../CollapsiblePanel';
+import {
+  getSharedMacroState,
+  subscribeToSharedMacroState,
+  resolveUnifiedAssetDirection,
+  SharedMacroState
+} from '../../lib/macroBiasStore';
+import {
+  loadLocalMacroState,
+  loadCloudMacroState,
+  saveUserMacroState
+} from '../../lib/cloudSyncService';
 
 interface MacroProtocolWorkbenchProps {
   activeSubTab: 'protocol' | 'regimes' | 'checklists' | 'suggestions';
@@ -56,7 +68,34 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
   onTriggerTerminalLock
 }) => {
   // Phase 15, 16, 18, 19 interactive states
-  const [selectedAssetTarget, setSelectedAssetTarget] = useState<'XAUUSD' | 'NAS100' | 'US30' | 'EURUSD'>('XAUUSD');
+  const [selectedAssetTarget, setSelectedAssetTarget] = useState<
+    'XAUUSD' | 'NAS100' | 'US30' | 'EURUSD' | 'GBPUSD' | 'USDJPY' | 'DXY' | 'BTCUSD'
+  >('XAUUSD');
+  const [sharedMacro, setSharedMacro] = useState<SharedMacroState>(() => getSharedMacroState());
+
+  useEffect(() => {
+    return subscribeToSharedMacroState((updated) => {
+      setSharedMacro(updated);
+    });
+  }, []);
+
+  const getUnifiedTargetVerdict = (assetSym: string) => {
+    return resolveUnifiedAssetDirection(assetSym, {
+      activeRegime: sharedMacro.activeRegime,
+      realYieldBps: sharedMacro.realYieldBps,
+      us2yChangeBps: sharedMacro.us2yChangeBps,
+      dxyPct: sharedMacro.dxyPct,
+      goldPct: sharedMacro.goldPct,
+      nasdaqPct: sharedMacro.nasdaqPct,
+      us30Pct: sharedMacro.us30Pct,
+      btcPct: sharedMacro.btcPct,
+      eventGoldBias: analysis.assetBiases.gold,
+      eventUsdBias: analysis.assetBiases.usd,
+      eventNasdaqBias: analysis.assetBiases.nasdaq,
+      eventUs30Bias: analysis.assetBiases.us30,
+      eventTitle: selectedEvent.shortName || selectedEvent.title
+    });
+  };
   const [entryModel, setEntryModel] = useState<'Liquidity sweep' | 'Market structure shift' | 'FVG' | 'Break/retest'>('Liquidity sweep');
   const [techChecks, setTechChecks] = useState<Record<string, boolean>>({
     htfLevels: true,
@@ -68,16 +107,11 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
   });
   const [customInvalidationLevel, setCustomInvalidationLevel] = useState<string>('');
   const [isKronosAuditorOpen, setIsKronosAuditorOpen] = useState<boolean>(false);
-  const [postReviewChecks, setPostReviewChecks] = useState<Record<string, boolean>>({
-    thesisCorrect: true,
-    reactionLogical: true,
-    yieldsConfirmed: true,
-    usdConfirmed: true,
-    liquiditySweepOccurred: true,
-    waitedFiveMins: true
-  });
+  const [postReviewChecks, setPostReviewChecks] = useState<Record<string, boolean>>(
+    () => loadLocalMacroState().postReviewChecks
+  );
   const [postLessonNote, setPostLessonNote] = useState<string>(
-    'Waited for 2Y Treasury and 10Y TIPS Real Yields to confirm headline surprise after the initial 5-minute stop hunt.'
+    () => loadLocalMacroState().postLessonNote
   );
 
   // Conflicting Signals Simulator States
@@ -93,9 +127,45 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
 
   // Pre/Post-Event Checklist & 5-Minute Liquidity Sweep Timer
   const [selectedIndicatorGuide, setSelectedIndicatorGuide] = useState<string>(selectedEvent.code === 'ISM_MFG' ? 'ISM_MFG' : selectedEvent.code);
-  const [checklistState, setChecklistState] = useState<Record<string, boolean>>({});
+  const [checklistState, setChecklistState] = useState<Record<string, boolean>>(
+    () => loadLocalMacroState().checklistState
+  );
   const [fiveMinTimerSeconds, setFiveMinTimerSeconds] = useState<number>(300);
   const [fiveMinTimerRunning, setFiveMinTimerRunning] = useState<boolean>(false);
+  const hasHydratedCloudRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    let mounted = true;
+    loadCloudMacroState().then((cloud) => {
+      if (!mounted) return;
+      if (cloud.checklistState && Object.keys(cloud.checklistState).length > 0) {
+        setChecklistState(cloud.checklistState);
+      }
+      if (cloud.postReviewChecks && Object.keys(cloud.postReviewChecks).length > 0) {
+        setPostReviewChecks(cloud.postReviewChecks);
+      }
+      if (cloud.postLessonNote) {
+        setPostLessonNote(cloud.postLessonNote);
+      }
+      hasHydratedCloudRef.current = true;
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Debounce-save checklist and post-event debrief changes to Firestore & localStorage
+  useEffect(() => {
+    if (!hasHydratedCloudRef.current) return;
+    const handle = setTimeout(() => {
+      void saveUserMacroState({
+        checklistState,
+        postReviewChecks,
+        postLessonNote
+      });
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [checklistState, postReviewChecks, postLessonNote]);
 
   // Sync indicator guide when selected event changes
   useEffect(() => {
@@ -118,7 +188,11 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
   }, [fiveMinTimerRunning]);
 
   const toggleChecklist = (key: string) => {
-    setChecklistState((prev) => ({ ...prev, [key]: !prev[key] }));
+    setChecklistState((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      hasHydratedCloudRef.current = true;
+      return next;
+    });
   };
 
   const formatTimer = (secs: number) => {
@@ -191,12 +265,12 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
         <div className="bg-[#0E131F] border border-white/10 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <span>Part V · Pages 44–69</span>
+              <span>Macro Transmission Engine</span>
               <span>·</span>
               <span className="text-emerald-400 font-medium">Auto-Populated from {selectedEvent.shortName}</span>
             </div>
             <h2 className="text-base font-bold text-white mt-0.5">
-              The 19-Phase Institutional Macro Event Protocol
+              Institutional Macro Event Protocol
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
               «What is the market expecting → what actually happened → what changed → how should the market reprice → where are the opportunities and risks?»
@@ -213,27 +287,34 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
         </div>
 
-        {/* Grid of Phases 1 to 14 (Condensed Institutional Cards) */}
+        {/* Macro Transmission & Cross-Market Flow */}
+        <CollapsiblePanel
+          title="Macro Transmission & Spillover Chain"
+          subtitle="Release, Sub-Components & Cross-Market Flow"
+          summary={`${selectedEvent.shortName} · Fed: ${analysis.fedBias} · ${analysis.crossMarketConfirmation}`}
+          defaultOpen={false}
+          icon={<Layers className="w-4 h-4 text-[#B388FF]" />}
+        >
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Phases 1–3 */}
+          {/* Catalyst & Expectations */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white">Phases 1–3 · Identification, Environment & Priced Expectations</span>
+              <span className="text-xs font-semibold text-white">Catalyst, Regime & Priced Expectations</span>
               <span className="text-[11px] sm:text-xs font-mono text-slate-400 shrink-0">{selectedEvent.date} · {selectedEvent.releaseTime}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 1 · Event</span>
+                <span className="text-slate-400 block text-[11px]">Catalyst</span>
                 <span className="font-mono font-semibold text-white block mt-0.5">{selectedEvent.shortName}</span>
                 <span className="text-[11px] text-amber-400 block mt-0.5">{selectedEvent.importance} · {selectedEvent.category}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 2 · Pre-Event Trend</span>
+                <span className="text-slate-400 block text-[11px]">Pre-Event Trend</span>
                 <span className="font-mono font-semibold text-white block mt-0.5">{selectedEvent.threeMonthTrend}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">Regime: {MACRO_REGIMES[analysis.impliedRegime].id}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 3 · Priced In</span>
+                <span className="text-slate-400 block text-[11px]">Consensus Priced In</span>
                 <span className="font-mono font-semibold text-white block mt-0.5 tabular-nums">
                   Fcst: {selectedEvent.forecast}{selectedEvent.unit}
                 </span>
@@ -247,22 +328,22 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </p>
           </div>
 
-          {/* Phases 5–8 */}
+          {/* Release & Components */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white">Phases 5–8 · Release, Components, Economics & Fed Reaction</span>
+              <span className="text-xs font-semibold text-white">Release Surprise, Components & Fed Reaction</span>
               <span className="text-[11px] sm:text-xs font-mono text-emerald-400 tabular-nums shrink-0">
                 Surprise: {analysis.surpriseDelta >= 0 ? '+' : ''}{analysis.surpriseDelta}{selectedEvent.unit} ({analysis.surpriseMagnitude})
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 5 & 6 · Underlying Signal</span>
+                <span className="text-slate-400 block text-[11px]">Underlying Signal</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.underlyingSignal}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5 break-words">Verdict: {analysis.headlineVsComponentsVerdict.replace(/_/g, ' ')}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 8 · Fed Reaction Function</span>
+                <span className="text-slate-400 block text-[11px]">Fed Reaction Function</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.fedBias}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">Changes Fed Path: {analysis.materiallyChangesFedPath}</span>
               </div>
@@ -272,35 +353,35 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </p>
           </div>
 
-          {/* Phases 9–12 */}
+          {/* Cross-Market Confirmation */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white">Phases 9–12 · Yield, USD & Cross-Market Confirmation</span>
+              <span className="text-xs font-semibold text-white">Yield, USD & Cross-Market Confirmation</span>
               <span className="text-[11px] sm:text-xs font-mono text-slate-300 shrink-0">{analysis.crossMarketConfirmation}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 9 · Treasury</span>
+                <span className="text-slate-400 block text-[11px]">Treasury Yields</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.treasuryConfirmation}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">Curve: {analysis.yieldCurveState}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 10 · USD (DXY)</span>
+                <span className="text-slate-400 block text-[11px]">USD (DXY)</span>
                 <span className="font-semibold text-white block mt-0.5">{analysis.usdConfirmation}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">Bias: {analysis.assetBiases.usd}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-black/30 border border-white/5">
-                <span className="text-slate-400 block text-[11px]">Phase 11 · Gold & NDX</span>
+                <span className="text-slate-400 block text-[11px]">Gold & Nasdaq</span>
                 <span className="font-semibold text-white block mt-0.5">Gold: {analysis.assetBiases.gold}</span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">NDX: {analysis.assetBiases.nasdaq}</span>
               </div>
             </div>
           </div>
 
-          {/* Phases 13–14 */}
+          {/* Second-Order Spillovers */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white">Phases 13–14 · Second-Order Effects & Reaction Check</span>
+              <span className="text-xs font-semibold text-white">Second-Order Effects & Reaction Check</span>
               <span className="text-[11px] sm:text-xs font-mono text-slate-300 shrink-0">{analysis.marketReactionVsFundamental}</span>
             </div>
             <div className="space-y-1.5">
@@ -313,14 +394,22 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           </div>
         </div>
+        </CollapsiblePanel>
 
-        {/* Phase 15 & Phase 16 Interactive Execution & Invalidation Workbench */}
+        {/* Technical Execution & Hard-Stop Invalidation Workbench */}
+        <CollapsiblePanel
+          title="Technical Execution & Invalidation"
+          subtitle="Chart Structure & Hard-Stop Gate"
+          summary={`Target: ${selectedAssetTarget} · Model: ${entryModel}`}
+          defaultOpen={true}
+          icon={<Target className="w-4 h-4 text-emerald-400" />}
+        >
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Phase 15 — Technical + Liquidity Analysis */}
+          {/* Technical + Liquidity Analysis */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
               <div>
-                <span className="text-xs font-semibold text-white block">Phase 15 — Technical + Liquidity Analysis (Page 65)</span>
+                <span className="text-xs font-semibold text-white block">Technical & Liquidity Confluence</span>
                 <span className="text-[11px] text-slate-400">Only after completing macro analysis should you move to the chart.</span>
               </div>
               <select
@@ -331,7 +420,11 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                 <option value="XAUUSD">XAUUSD (Gold)</option>
                 <option value="NAS100">NAS100 (Nasdaq)</option>
                 <option value="US30">US30 (Dow Jones)</option>
-                <option value="EURUSD">EURUSD (FX)</option>
+                <option value="EURUSD">EURUSD (EUR/USD)</option>
+                <option value="GBPUSD">GBPUSD (GBP/USD)</option>
+                <option value="USDJPY">USDJPY (USD/JPY)</option>
+                <option value="DXY">DXY (Dollar Index)</option>
+                <option value="BTCUSD">BTCUSD (Bitcoin)</option>
               </select>
             </div>
 
@@ -361,7 +454,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
 
             <div className="pt-1">
-              <span className="text-[11px] text-slate-400 block mb-1.5">Select Entry Model (Page 65–66):</span>
+              <span className="text-[11px] text-slate-400 block mb-1.5">Select Entry Model:</span>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 {(['Liquidity sweep', 'Market structure shift', 'FVG', 'Break/retest'] as const).map((model) => (
                   <button
@@ -381,10 +474,10 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           </div>
 
-          {/* Phase 16 — Trade Invalidation */}
+          {/* Trade Invalidation */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white block">Phase 16 — Trade Invalidation ("What Would Prove Me Wrong?")</span>
+              <span className="text-xs font-semibold text-white block">Trade Invalidation ("What Would Prove Me Wrong?")</span>
               <span className="text-[11px] text-amber-400">«If the market invalidates the thesis: Exit. Reassess. Do not defend the trade.»</span>
             </div>
             <div className="space-y-2 text-xs">
@@ -421,13 +514,21 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           </div>
         </div>
+        </CollapsiblePanel>
 
-        {/* Phase 17 — Final Macro Score Interactive 10-Factor Matrix (Page 67) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-4">
+        {/* Final Macro Score Interactive 10-Factor Matrix */}
+        <CollapsiblePanel
+          title="Institutional Macro Score Matrix"
+          subtitle="Weighted Conviction Scoring (-2 to +2)"
+          summary={`Total: ${analysis.totalScore >= 0 ? `+${analysis.totalScore}` : analysis.totalScore}/20 · ${analysis.scoreInterpretation}`}
+          defaultOpen={true}
+          icon={<Activity className="w-4 h-4 text-[#B388FF]" />}
+        >
+        <div className="bg-black/25 border border-white/5 rounded-xl p-3.5 sm:p-4 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/10 pb-3">
             <div>
               <span className="text-xs font-semibold text-white block">
-                Phase 17 — Final Macro Score Matrix (-2 to +2 per Factor · Total / 20)
+                Macro Conviction Matrix (-2 to +2 per Factor · Total / 20)
               </span>
               <span className="text-[11px] text-slate-400">
                 Auto-scored from {selectedEvent.shortName} & Cross-Market Yields. Click any score (-2 to +2) to override.
@@ -494,13 +595,21 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             })}
           </div>
         </div>
+        </CollapsiblePanel>
 
-        {/* Phase 18 & Phase 19 — Final Decision & Post-Event Review */}
+        {/* Final Decision & Post-Event Review */}
+        <CollapsiblePanel
+          title="Execution Decision & Post-Event Debrief"
+          subtitle="Journal Export & Review"
+          summary={`Confidence: ${analysis.confidencePercent}% · ${analysis.recommendedAction} (${selectedAssetTarget})`}
+          defaultOpen={false}
+          icon={<Award className="w-4 h-4 text-amber-400" />}
+        >
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Phase 18 — Final Decision */}
+          {/* Final Decision */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white">Phase 18 — Final Institutional Decision (Page 68)</span>
+              <span className="text-xs font-semibold text-white">Final Institutional Decision</span>
               <span className="text-xs font-mono text-emerald-400 tabular-nums shrink-0">
                 Confidence: {analysis.confidencePercent}%
               </span>
@@ -519,30 +628,26 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const dir =
-                    selectedAssetTarget === 'EURUSD' || selectedAssetTarget === 'XAUUSD' || selectedAssetTarget === 'NAS100' || selectedAssetTarget === 'US30'
-                      ? analysis.assetBiases.gold === 'Bullish'
-                        ? 'Buy'
-                        : 'Sell'
-                      : 'Buy';
+                  const unified = getUnifiedTargetVerdict(selectedAssetTarget);
+                  const dir: 'Buy' | 'Sell' = unified.direction === 'Buy' ? 'Buy' : 'Sell';
                   onLogMacroTrade({
                     asset: selectedAssetTarget,
                     direction: dir,
                     riskReward: '1:2.5',
-                    notes: `[19-Phase Macro Protocol] Event: ${selectedEvent.shortName} (${analysis.effectiveActual}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit}). Score: ${analysis.totalScore}/20 (${analysis.fedBias}). Entry Model: ${entryModel}. Invalidation: ${customInvalidationLevel || analysis.invalidationCriteria.yields}`
+                    notes: `[Macro Protocol] Event: ${selectedEvent.shortName} (${analysis.effectiveActual}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit}). Score: ${analysis.totalScore}/20 (${analysis.fedBias}). Target Bias: ${unified.macroBias} (${unified.direction}). Entry Model: ${entryModel}. Invalidation: ${customInvalidationLevel || analysis.invalidationCriteria.yields}`
                   });
                 }}
                 className="w-full sm:w-auto px-3.5 py-2 rounded-lg bg-[#7C4DFF] hover:bg-[#6c3ce8] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap text-center"
               >
-                Log 19-Phase Setup to Trade Journal
+                Log Setup to Trade Journal
               </button>
             </div>
           </div>
 
-          {/* Phase 19 — Post-Event Review */}
+          {/* Post-Event Review */}
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
-              <span className="text-xs font-semibold text-white block">Phase 19 — Post-Event Review & Debrief (Page 69–70)</span>
+              <span className="text-xs font-semibold text-white block">Post-Event Review & Debrief</span>
               <span className="text-[11px] text-slate-400">Complete after the 15–30 minute fundamental repricing wave settles.</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -580,6 +685,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           </div>
         </div>
+        </CollapsiblePanel>
       </div>
     );
   }
@@ -596,18 +702,15 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* 4 Macroeconomic Regimes Grid (Page 5) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
-            <div>
-              <span className="text-xs text-slate-400">Part I · Page 5</span>
-              <h3 className="text-sm font-bold text-white">The 4 Macroeconomic Regimes ("Don't Fight The Regime")</h3>
-            </div>
-            <span className="text-xs font-mono text-emerald-400">
-              Active Event Implied Regime: {MACRO_REGIMES[analysis.impliedRegime].name}
-            </span>
-          </div>
-
+        {/* 4 Macroeconomic Regimes Grid */}
+        <CollapsiblePanel
+          title="Macroeconomic Regimes Matrix"
+          subtitle="Growth vs. Inflation Classification"
+          summary={`Active Implied: ${MACRO_REGIMES[analysis.impliedRegime].name}`}
+          defaultOpen={false}
+          icon={<Compass className="w-4 h-4 text-[#B388FF]" />}
+        >
+        <div className="space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {(Object.keys(MACRO_REGIMES) as MacroRegimeId[]).map((rKey) => {
               const reg = MACRO_REGIMES[rKey];
@@ -646,12 +749,13 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             })}
           </div>
         </div>
+        </CollapsiblePanel>
 
-        {/* Interactive Conflicting Signals Resolver (Pages 71–73) */}
+        {/* Interactive Conflicting Signals Resolver */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
             <div className="border-b border-white/10 pb-2">
-              <span className="text-xs text-slate-400">Part VI · Pages 51–56 & 71–73</span>
+              <span className="text-xs text-slate-400">Cross-Asset Divergence Engine</span>
               <h3 className="text-sm font-bold text-white">Interactive Conflicting Signals Matrix (CPI × NFP)</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Simulate what happens when Inflation (CPI/PCE) and Labor (NFP) send conflicting or reinforcing signals.
@@ -741,11 +845,11 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
 
           {/* Positioning Extremes Squeeze Simulator & FOMC Forward Guidance Decoder */}
           <div className="space-y-3">
-            {/* Positioning Extremes (Pages 73–74) */}
+            {/* Positioning Extremes */}
             <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
                 <div>
-                  <span className="text-xs text-slate-400">Part VII · Pages 73–74</span>
+                  <span className="text-xs text-slate-400">Crowded Positioning & Squeeze Risk</span>
                   <h3 className="text-sm font-bold text-white">Positioning Extremes & Squeeze Calculator</h3>
                 </div>
                 <span className="text-xs font-mono text-white tabular-nums shrink-0">{positioningExtremePct}% Skew</span>
@@ -818,9 +922,9 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
               </div>
             </div>
 
-            {/* FOMC Forward Guidance Decoder (Page 11) */}
+            {/* FOMC Forward Guidance Decoder */}
             <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-2.5">
-              <span className="text-xs font-bold text-white block">FOMC Forward Guidance & Balance Sheet Decoder (Page 11)</span>
+              <span className="text-xs font-bold text-white block">FOMC Forward Guidance & Balance Sheet Decoder</span>
               <div className="flex flex-wrap gap-1.5">
                 {Object.entries(fomcPhrases).map(([key, item]) => (
                   <button
@@ -861,12 +965,12 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* Live 5-Minute Anti-Whipsaw / Liquidity Grab Guard (Pages 75–76) */}
+        {/* Live 5-Minute Anti-Whipsaw / Liquidity Grab Guard */}
         <div className="bg-[#0E131F] border border-amber-500/30 rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3.5">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-amber-400 font-medium">
               <Clock className="w-4 h-4 shrink-0" />
-              <span>Page 75–76 Execution Rule · Mandatory 5-Minute Post-Release Stand-Down</span>
+              <span>Execution Rule · Mandatory 5-Minute Post-Release Stand-Down</span>
             </div>
             <h3 className="text-xs sm:text-sm font-bold text-white leading-snug">
               "The First Move Is Often WRONG (Liquidity Grab). The Second Move (15–30 min) Is Often RIGHT (Fundamental Repricing)."
@@ -920,13 +1024,20 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
         </div>
 
-        {/* 24H Before / 1H Before / Immediately After Release Checklists (Pages 74–75) */}
+        {/* 24H Before / 1H Before / Immediately After Release Checklists */}
+        <CollapsiblePanel
+          title="24H / 1H / Post-Release Execution Checklists"
+          subtitle="Session Readiness & Execution Discipline"
+          summary={`${Object.values(checklistState).filter(Boolean).length} checks completed`}
+          defaultOpen={true}
+          icon={<CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+        >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {[
             {
               id: '24h',
               title: '24 Hours Before Release',
-              sub: 'Page 74 · Preparation & Context',
+              sub: 'Preparation & Macro Context',
               items: [
                 'Record consensus forecast & previous reading',
                 'Check 3-month indicator trend (Cooling vs Hot)',
@@ -939,7 +1050,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             {
               id: '1h',
               title: '1 Hour Before Release',
-              sub: 'Page 75 · Risk & Positioning Check',
+              sub: 'Risk & Positioning Check',
               items: [
                 'Compare 2Y & 10Y yields NOW vs 24h ago (Whisper drift)',
                 'Check if pre-release positioning has shifted',
@@ -951,7 +1062,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             {
               id: 'post',
               title: 'Immediately After Release',
-              sub: 'Page 75 · Execution Protocol',
+              sub: 'Post-Release Execution',
               items: [
                 "DON'T TRADE FOR 2–5 MINUTES (Avoid algos/spreads)",
                 'Read the FULL report & sub-components (not just headline)',
@@ -991,30 +1102,32 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           ))}
         </div>
+        </CollapsiblePanel>
 
-        {/* Part II & Part IV — Core Economic Indicator Deep Encyclopedia & Checklists (Pages 6–42) */}
-        <div className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
-            <div>
-              <span className="text-xs text-slate-400">Part II & Part IV · Pages 6–42</span>
-              <h3 className="text-sm font-bold text-white">Core Economic Indicators & Deep Analysis Checklists</h3>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {CORE_INDICATOR_GUIDES.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => setSelectedIndicatorGuide(g.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold border transition cursor-pointer ${
-                    selectedIndicatorGuide === g.id
-                      ? 'bg-[#7C4DFF] border-[#7C4DFF] text-white'
-                      : 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {g.code}
-                </button>
-              ))}
-            </div>
+        {/* Core Economic Indicator Encyclopedia & Checklists */}
+        <CollapsiblePanel
+          title="Core Economic Indicators & Deep Analysis Checklists"
+          subtitle="Indicator Playbooks & Forensics"
+          summary={`Selected Guide: ${activeGuide.code} — ${activeGuide.title}`}
+          defaultOpen={false}
+          icon={<BookOpen className="w-4 h-4 text-[#B388FF]" />}
+        >
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5 border-b border-white/10 pb-3">
+            {CORE_INDICATOR_GUIDES.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setSelectedIndicatorGuide(g.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold border transition cursor-pointer ${
+                  selectedIndicatorGuide === g.id
+                    ? 'bg-[#7C4DFF] border-[#7C4DFF] text-white'
+                    : 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
+                }`}
+              >
+                {g.code}
+              </button>
+            ))}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1073,6 +1186,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             </div>
           </div>
         </div>
+        </CollapsiblePanel>
       </div>
     );
   }
@@ -1088,7 +1202,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           6 High-Edge Additions Built & Recommended for News Event Traders
         </h3>
         <p className="text-xs text-slate-300 leading-relaxed">
-          Beyond the core Economic Calendar and 19-Phase Snapshot Breakdown from your document, here are 6 high-impact institutional capabilities we have integrated or recommend for your daily news trading workflow:
+          Beyond the core Economic Calendar and Snapshot Breakdown, here are 6 high-impact institutional capabilities integrated into your daily news trading workflow:
         </p>
       </div>
 
@@ -1097,7 +1211,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           {
             num: '01. Pre- & Post-Release Automated MT4/MT5 Execution Lockout',
             tag: 'Integrated with PsycheTrade Guard',
-            problem: 'Page 75–76 states: "DON’T TRADE FOR 2–5 MINUTES. The first move is often WRONG (liquidity grab)." Yet retail traders impulsively chase the 1-minute spike.',
+            problem: 'Execution Rule: "DON’T TRADE FOR 2–5 MINUTES. The first move is often WRONG (liquidity grab)." Yet retail traders impulsively chase the 1-minute spike.',
             solution: 'Link the Economic Calendar countdown directly to your PsycheTrade MT4/MT5 Guard so execution is physically locked from T-1 min until T+5 min after Critical (CPI/NFP/FOMC) releases, unlocking only after you check off 2Y Yield + DXY confirmation.',
             actionLabel: 'Activate 5-Min News Guard Now',
             onAction: () =>
@@ -1106,28 +1220,28 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           },
           {
             num: '02. 10Y Real Yield (TIPS) vs. Gold Correlation & Divergence Radar',
-            tag: 'Page 17–18 Framework',
+            tag: 'Real-Yield Bridge',
             problem: 'Traders watch nominal 10Y yields, but Gold has a -0.8 inverse correlation with 10Y Real Yields (Nominal Yield minus Inflation Expectations) — except when central bank buying or geopolitical risk overrides it.',
             solution: 'Track live 10Y TIPS Real Yields alongside Gold (XAUUSD) in the top telemetry strip. When Gold rallies despite rising Real Yields, the dashboard flags a Geopolitical / Sovereign Accumulation Regime.',
             actionLabel: null
           },
           {
             num: '03. Whisper Number vs. Economist Consensus Skew Meter',
-            tag: 'Page 73–74 Positioning Edge',
+            tag: 'Positioning Skew Edge',
             problem: 'Economist survey forecasts are submitted days in advance. By release time, the "Whisper Number" priced by 2Y Treasury drift is often 0.1% higher or lower.',
             solution: 'Every event in our calendar tracks both Consensus Forecast and the Whisper Number implied by pre-event 2Y yield movement, preventing "false beat" traps.',
             actionLabel: null
           },
           {
             num: '04. 3-Wave Post-News Timeframe Clock (5m Sweep → 30m Reprice → Multi-Day Trend)',
-            tag: 'Page 76–77 Master Principle #7',
+            tag: 'Execution Clock',
             problem: 'Traders confuse short-term stop hunts with multi-day fundamental trends.',
             solution: 'Segment every release into 3 distinct trading clocks: Wave 1 (0–5m: Algos, Stops & Liquidity Grab), Wave 2 (15–30m: Institutional Fundamental Repricing), and Wave 3 (Day 2–5: Second-Order Trend Follow-Through).',
             actionLabel: null
           },
           {
             num: '05. Sub-Component & Revision Trap Auto-Auditor',
-            tag: 'Page 20 & Page 22 Protection',
+            tag: 'Component Forensics',
             problem: 'Algos spike USD on a +212K NFP headline beat, trapping retail buyers before the market realizes prior months were revised down -45K and Unemployment rose.',
             solution: 'Our Snapshot Breakdown automatically computes a Net Revision-Adjusted & Component-Weighted Signal (Headline vs Core/Shelter/Supercore/Wages/Prices Paid) and flashes a "REVISION TRAP" warning when components contradict the headline.',
             actionLabel: null
@@ -1136,15 +1250,17 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
             num: '06. Macro-to-Psychology Journal Sync (BCI Score Integration)',
             tag: 'Behavioral + Fundamental Edge',
             problem: 'News days trigger the highest cortisol spikes, FOMO entries, and revenge trades.',
-            solution: 'One-click "Log 19-Phase Setup to Trade Journal" exports your exact Phase 17 Macro Score (/20), Phase 15 Entry Model (Liquidity Sweep / FVG), and Phase 16 Invalidation rule straight into your PsycheTrade Journal.',
+            solution: 'One-click "Log Setup to Trade Journal" exports your Macro Conviction Score (/20), Technical Entry Model (Liquidity Sweep / FVG), and Hard Invalidation rule straight into your PsycheTrade Journal.',
             actionLabel: 'Log Current Event Setup to Journal',
-            onAction: () =>
+            onAction: () => {
+              const unified = getUnifiedTargetVerdict(selectedAssetTarget);
               onLogMacroTrade({
-                asset: 'XAUUSD',
-                direction: analysis.assetBiases.gold === 'Bullish' ? 'Buy' : 'Sell',
+                asset: selectedAssetTarget,
+                direction: unified.direction === 'Buy' ? 'Buy' : 'Sell',
                 riskReward: '1:2.5',
-                notes: `[19-Phase Macro Desk] ${selectedEvent.shortName}: Actual ${analysis.effectiveActual}${selectedEvent.unit} vs Fcst ${selectedEvent.forecast}${selectedEvent.unit}. Score ${analysis.totalScore}/20 (${analysis.fedBias}).`
-              })
+                notes: `[Macro Protocol Desk] ${selectedEvent.shortName}: Actual ${analysis.effectiveActual}${selectedEvent.unit} vs Fcst ${selectedEvent.forecast}${selectedEvent.unit}. Score ${analysis.totalScore}/20 (${analysis.fedBias}) | ${unified.reason}`
+              });
+            }
           }
         ].map((card, i) => (
           <div key={i} className="bg-[#0E131F] border border-white/10 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between space-y-3">
@@ -1172,20 +1288,25 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
       {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
       {isKronosAuditorOpen && (() => {
         const entry = getAssetBasePrice(selectedAssetTarget);
+        const unified = getUnifiedTargetVerdict(selectedAssetTarget);
+        const dir: 'Buy' | 'Sell' = unified.direction === 'Buy' ? 'Buy' : 'Sell';
         const parsedSl = parseFloat(customInvalidationLevel);
+        const digits = selectedAssetTarget === 'EURUSD' || selectedAssetTarget === 'GBPUSD' ? 4 : 2;
         const sl = !isNaN(parsedSl) && parsedSl > 0
           ? parsedSl
-          : entry * 0.995;
-        const tp = entry * 1.015;
+          : dir === 'Sell'
+          ? Number((entry * 1.005).toFixed(digits))
+          : Number((entry * 0.995).toFixed(digits));
+        const tp = dir === 'Sell' ? Number((entry * 0.985).toFixed(digits)) : Number((entry * 1.015).toFixed(digits));
         return (
           <KronosRiskAuditor
             asset={selectedAssetTarget}
-            direction={analysis.assetBiases.gold === 'Bullish' ? 'Buy' : 'Sell'}
+            direction={dir}
             entryPrice={entry}
             stopLoss={sl}
             takeProfit={tp}
             timeframe="15m"
-            macroBias={analysis.fedBias === 'Dovish' ? 'Bullish' : 'Bearish'}
+            macroBias={unified.macroBias}
             onApplySafeStop={(safeSl) => {
               setCustomInvalidationLevel(String(safeSl));
               setIsKronosAuditorOpen(false);

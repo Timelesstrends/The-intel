@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Trader account profile, behavioral settings, and linked broker telemetry",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "experienceLevel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "tradingStyle": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "preferredMarket": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "tradingStrategy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "isVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["userId", "email"]
+    },
+    "TradingPlan": {
+      "title": "TradingPlan",
+      "description": "User-defined rules of engagement across entry/exit, risk management, and psychology",
+      "type": "object",
+      "properties": {
+        "tradingStyle": { "type": "object" },
+        "entryExit": { "type": "object" },
+        "myGoal": { "type": "object" },
+        "riskManagement": { "type": "object" },
+        "psychology": { "type": "object" },
+        "goldenRules": { "type": "object" }
+      }
+    },
+    "UserTradesDocument": {
+      "title": "UserTradesDocument",
+      "description": "Synchronized and logged trade ledger for a user",
+      "type": "object",
+      "properties": {
+        "trades": {
+          "type": "array"
+        }
+      },
+      "required": ["trades"]
+    },
+    "UserCheckinsDocument": {
+      "title": "UserCheckinsDocument",
+      "description": "Daily pre-session behavioral check-ins for a user",
+      "type": "object",
+      "properties": {
+        "checkIns": {
+          "type": "array"
+        }
+      },
+      "required": ["checkIns"]
+    },
+    "UserMacroState": {
+      "title": "UserMacroState",
+      "description": "Persisted Macro & Technical terminal preferences, checklist progress, custom score overrides, debrief notes, and position sizer configuration",
+      "type": "object",
+      "properties": {
+        "customScoresByEvent": { "type": "object" },
+        "checklistState": { "type": "object" },
+        "postReviewChecks": { "type": "object" },
+        "postLessonNote": { "type": "string", "maxLength": 1200 },
+        "accountSize": { "type": "number" },
+        "riskPercent": { "type": "number" },
+        "preEventAlertsEnabled": { "type": "boolean" },
+        "autoLockBeforeCritical": { "type": "boolean" },
+        "alertLeadMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "UserLockState": {
+      "title": "UserLockState",
+      "description": "Cross-device behavioral and pre-news volatility terminal lockout state",
+      "type": "object",
+      "properties": {
+        "locked": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "unlockAt": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["locked", "unlockAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private trader profile document owned strictly by {userId}"
+    },
+    "/trading_plans/{userId}": {
+      "schema": { "$ref": "#/entities/TradingPlan" },
+      "description": "Private trading plan rulebook owned strictly by {userId}"
+    },
+    "/user_trades/{userId}": {
+      "schema": { "$ref": "#/entities/UserTradesDocument" },
+      "description": "Private trade history ledger owned strictly by {userId}"
+    },
+    "/user_checkins/{userId}": {
+      "schema": { "$ref": "#/entities/UserCheckinsDocument" },
+      "description": "Private psychological readiness check-ins owned strictly by {userId}"
+    },
+    "/macro_state/{userId}": {
+      "schema": { "$ref": "#/entities/UserMacroState" },
+      "description": "Private macro terminal overrides, checklists, alerts, and sizer preferences owned strictly by {userId}"
+    },
+    "/user_locks/{userId}": {
+      "schema": { "$ref": "#/entities/UserLockState" },
+      "description": "Private behavioral & volatility cooldown lock status owned strictly by {userId}"
+    }
+  }
+}

@@ -15,10 +15,11 @@ import PsychologicalDiagnosticsDashboard from './PsychologicalDiagnosticsDashboa
 import { getScreenshot70Trades } from './screenshotTrades';
 import { SettingsTab } from './SettingsTab';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { auth, db } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   GoogleAuthProvider,
   signInWithPopup,
@@ -26,10 +27,22 @@ import {
   getRedirectResult
 } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
-import { getApiUrl } from '../lib/api';
+import { apiFetch } from '../lib/api';
 import { generateLocalCritique, generateLocalDailySummary, generateLocalPlanAnalysis, generateLocalSyncedTrades } from '../lib/fallbacks';
 import { TradeIdeaGlanceCard, LiveMarketContext } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
+import { CollapsiblePanel } from './CollapsiblePanel';
+import {
+  getSharedMacroState,
+  publishSharedMacroState,
+  subscribeToSharedMacroState,
+  SharedMacroState
+} from '../lib/macroBiasStore';
+import {
+  mergeTradesLists,
+  TRADES_UPDATED_EVENT,
+  PLAN_UPDATED_EVENT
+} from '../lib/cloudSyncService';
 
 
 interface InteractiveAppProps {
@@ -298,6 +311,10 @@ export default function InteractiveApp({
   const saveTradingPlan = async (updated: TradingPlan) => {
     setTradingPlan(updated);
     localStorage.setItem('trademind_trading_plan', JSON.stringify(updated));
+    if (user?.userId) {
+      localStorage.setItem(`trademind_plan_${user.userId}`, JSON.stringify(updated));
+    }
+    window.dispatchEvent(new CustomEvent(PLAN_UPDATED_EVENT, { detail: updated }));
     if (auth.currentUser) {
       try {
         await setDoc(doc(db, 'trading_plans', auth.currentUser.uid), updated, { merge: true });
@@ -458,10 +475,22 @@ export default function InteractiveApp({
 
         try {
           const tradesSnap = await getDoc(doc(db, 'user_trades', uid));
-          if (tradesSnap.exists()) {
-            const data = tradesSnap.data()?.trades || [];
-            setTrades(data);
-            localStorage.setItem(`trademind_trades_${uid}`, JSON.stringify(data));
+          const localRaw =
+            localStorage.getItem(`trademind_trades_${uid}`) ||
+            localStorage.getItem('trademind_trades');
+          const localTrades: Trade[] = localRaw ? JSON.parse(localRaw) : [];
+          const cloudTrades: Trade[] = tradesSnap.exists() ? (tradesSnap.data()?.trades || []) : [];
+
+          if (cloudTrades.length > 0 || localTrades.length > 0) {
+            const merged = mergeTradesLists(localTrades, cloudTrades);
+            setTrades(merged);
+            localStorage.setItem(`trademind_trades_${uid}`, JSON.stringify(merged));
+            localStorage.setItem('trademind_trades', JSON.stringify(merged));
+
+            // Backfill Firestore if local Macro/Technical workspace had unsynced entries
+            if (merged.length > cloudTrades.length) {
+              await setDoc(doc(db, 'user_trades', uid), { trades: merged.slice(0, 5000) }, { merge: true }).catch(() => {});
+            }
           }
         } catch {
           // Local storage trades already active
@@ -470,6 +499,18 @@ export default function InteractiveApp({
     };
     fetchCloudData();
   }, [auth.currentUser, user?.userId]);
+
+  // Listen for trades logged from sibling workspaces (Macro & Technical Terminals)
+  useEffect(() => {
+    const onExternalTradeUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.trades && Array.isArray(detail.trades)) {
+        setTrades((prev) => mergeTradesLists(detail.trades, prev));
+      }
+    };
+    window.addEventListener(TRADES_UPDATED_EVENT, onExternalTradeUpdate);
+    return () => window.removeEventListener(TRADES_UPDATED_EVENT, onExternalTradeUpdate);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -604,7 +645,7 @@ export default function InteractiveApp({
       setIsAnalyzingPlan(true);
       let analysisText = "";
       try {
-        const response = await fetch(getApiUrl('/api/analyze-trading-plan'), {
+        const response = await apiFetch('/api/analyze-trading-plan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ plan: tradingPlan })
@@ -1011,17 +1052,68 @@ export default function InteractiveApp({
   const [showCheckInHistory, setShowCheckInHistory] = useState<boolean>(false);
   const [quickTradeDirection, setQuickTradeDirection] = useState<'Buy' | 'Sell'>('Buy');
 
-  // --- LIVE MACRO TELEMETRY STATE (Real Yields, DXY, Regime, Fed Odds) ---
-  const [liveMacroTelemetry, setLiveMacroTelemetry] = useState<LiveMarketContext>({
-    activeRegime: 'REFLATION',
-    realYieldBps: -4,
-    dxyPct: 0.22,
-    us2yChangeBps: -5,
-    goldPct: -0.61,
-    nasdaqPct: 1.25,
-    fedProbCut: 58,
-    lastUpdated: 'Live'
+  // --- LIVE MACRO TELEMETRY STATE (Synced via shared macroBiasStore) ---
+  const mapSharedToContext = (shared: SharedMacroState): LiveMarketContext => ({
+    activeRegime: shared.activeRegime,
+    realYieldBps: shared.realYieldBps,
+    dxyPct: shared.dxyPct,
+    us2yChangeBps: shared.us2yChangeBps,
+    us2yRate: shared.us2yRate,
+    us10yRate: shared.us10yRate,
+    dxyPrice: shared.dxyPrice,
+    goldPct: shared.goldPct,
+    nasdaqPct: shared.nasdaqPct,
+    fedProbCut: shared.fedProbCut,
+    eventGoldBias: shared.assetBiases?.gold,
+    eventUsdBias: shared.assetBiases?.usd,
+    eventNasdaqBias: shared.assetBiases?.nasdaq,
+    eventUs30Bias: shared.assetBiases?.us30,
+    eventTitle: shared.selectedEventTitle,
+    lastUpdated: shared.lastUpdated
   });
+
+  const [liveMacroTelemetry, setLiveMacroTelemetry] = useState<LiveMarketContext>(() =>
+    mapSharedToContext(getSharedMacroState())
+  );
+
+  useEffect(() => {
+    const unsubscribe = subscribeToSharedMacroState((shared) => {
+      setLiveMacroTelemetry(mapSharedToContext(shared));
+    });
+
+    // Ensure Guard & Journal also hydrates live macro telemetry if Macro Terminal hasn't mounted yet
+    const fetchInitialMacroTelemetry = async () => {
+      try {
+        const res = await apiFetch('/api/macro-terminal-feed');
+        if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
+        const data = await res.json();
+        if (data?.success && data?.crossMarketQuotes) {
+          const q = data.crossMarketQuotes;
+          publishSharedMacroState({
+            activeRegime: data.regimeDetection?.activeRegime || getSharedMacroState().activeRegime,
+            realYieldBps: q.realYield10y?.changeBps ?? getSharedMacroState().realYieldBps,
+            dxyPct: q.dxy?.changePct ?? getSharedMacroState().dxyPct,
+            us2yChangeBps: q.us2y?.changeBps ?? getSharedMacroState().us2yChangeBps,
+            us2yRate: q.us2y?.after ?? getSharedMacroState().us2yRate,
+            us10yRate: q.us10y?.after ?? getSharedMacroState().us10yRate,
+            dxyPrice: q.dxy?.after ?? getSharedMacroState().dxyPrice,
+            goldPrice: q.gold?.after ?? getSharedMacroState().goldPrice,
+            goldPct: q.gold?.changePct ?? getSharedMacroState().goldPct,
+            nasdaqPct: q.nasdaq?.changePct ?? getSharedMacroState().nasdaqPct,
+            fedProbCut: data.fedWatch?.prob25bpCut ?? getSharedMacroState().fedProbCut,
+            lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          });
+        }
+      } catch {
+        // silent resilience
+      }
+    };
+    fetchInitialMacroTelemetry();
+
+    return unsubscribe;
+  }, []);
 
   // --- COOLDOWN SYSTEM STATE ---
   const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
@@ -1408,7 +1500,7 @@ export default function InteractiveApp({
     setFngLoading(true);
     setFngError(null);
     try {
-      const res = await fetch(getApiUrl(`/api/market-sentiment${force ? '?force=true' : ''}`));
+      const res = await apiFetch(`/api/market-sentiment${force ? '?force=true' : ''}`);
       if (!res.ok) throw new Error("Failed to contact sentiment provider");
       const json = await res.json();
       if (json && json.value !== undefined) {
@@ -1448,7 +1540,7 @@ export default function InteractiveApp({
 
   const fetchMacroTelemetry = async () => {
     try {
-      const res = await fetch(getApiUrl('/api/macro-terminal-feed'));
+      const res = await apiFetch('/api/macro-terminal-feed');
       if (!res.ok) return;
       const data = await res.json();
       if (data && data.success && data.crossMarketQuotes) {
@@ -1831,7 +1923,7 @@ export default function InteractiveApp({
     
     const providerName = agentLabelMap[activeAiAgent] || 'Google Gemini';
     const activeModel = aiAgentConfigs[activeAiAgent]?.model || (
-      activeAiAgent === 'gemini' ? 'gemini-3.5-flash' :
+      activeAiAgent === 'gemini' ? 'gemini-4-hydrogen' :
       activeAiAgent === 'openai' ? 'gpt-4o-mini' :
       activeAiAgent === 'claude' ? 'claude-3-5-sonnet-latest' :
       activeAiAgent === 'openrouter' ? 'meta-llama/llama-3.1-8b-instruct:free' :
@@ -1917,7 +2009,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     }
     localStorage.setItem('trademind_checkins', JSON.stringify(checkIns));
     if (auth.currentUser && activeUid === auth.currentUser.uid) {
-      setDoc(doc(db, 'user_checkins', auth.currentUser.uid), { checkIns }, { merge: true }).catch(() => {});
+      setDoc(doc(db, 'user_checkins', auth.currentUser.uid), { checkIns }, { merge: true }).catch((err) => {
+        handleFirestoreError(err, OperationType.WRITE, `user_checkins/${auth.currentUser?.uid}`);
+      });
     }
   }, [checkIns, user?.userId]);
 
@@ -1928,7 +2022,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     }
     localStorage.setItem('trademind_trades', JSON.stringify(trades));
     if (auth.currentUser && activeUid === auth.currentUser.uid) {
-      setDoc(doc(db, 'user_trades', auth.currentUser.uid), { trades }, { merge: true }).catch(() => {});
+      setDoc(doc(db, 'user_trades', auth.currentUser.uid), { trades }, { merge: true }).catch((err) => {
+        handleFirestoreError(err, OperationType.WRITE, `user_trades/${auth.currentUser?.uid}`);
+      });
     }
   }, [trades, user?.userId]);
 
@@ -1963,6 +2059,16 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         setCooldownRemaining(prev => {
           if (prev <= 1) {
             setCooldownActive(false);
+            apiFetch('/api/lock-status', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                userId: user?.userId || 'u_guest',
+                locked: false,
+                minutes: 0,
+                reason: ''
+              })
+            }).catch(() => {});
             setSimulationLogs(logs => [
               `[${new Date().toLocaleTimeString()}] Cooldown timer completed.`,
               `[${new Date().toLocaleTimeString()}] MT4/MT5 account unlocked automatically. Terminal autotrading reinstated.`,
@@ -2610,6 +2716,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       const userCredential = await createUserWithEmailAndPassword(auth, normalizedEmail, signupForm.password);
       uid = userCredential.user.uid;
 
+      // Dispatch real Firebase email verification link silently
+      sendEmailVerification(userCredential.user).catch(() => {});
+
       await setDoc(doc(db, 'users', uid), {
         userId: uid,
         name: signupForm.name.trim(),
@@ -2617,7 +2726,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         experienceLevel: signupForm.level,
         tradingStyle: signupForm.style,
         preferredMarket: signupForm.market,
-        isVerified: true,
+        isVerified: Boolean(userCredential.user.emailVerified),
         createdAt: new Date().toISOString()
       });
     } catch (error: any) {
@@ -2705,7 +2814,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             ...userProfile,
             isVerified: true,
             createdAt: new Date().toISOString()
-          }).catch(() => {});
+          }).catch((err) => {
+            handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+          });
         }
       } catch {
         const fallbackName = normalizedEmail.split('@')[0];
@@ -3179,7 +3290,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
       let critique = "";
 
       try {
-        const response = await fetch(getApiUrl("/api/critique"), {
+        const response = await apiFetch("/api/critique", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(trade),
@@ -3235,7 +3346,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
       let summary = "";
       try {
-        const response = await fetch(getApiUrl("/api/daily-summary"), {
+        const response = await apiFetch("/api/daily-summary", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3293,6 +3404,16 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     setCooldownRemaining(minutes * 60);
     setCooldownActive(true);
     setInterventionStep('cooldown');
+    apiFetch('/api/lock-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: user?.userId || 'u_guest',
+        locked: true,
+        minutes,
+        reason: cooldownReason || 'Behavioral safety cooldown active'
+      })
+    }).catch(() => {});
   };
 
   // --- RENDERS ---
@@ -3888,21 +4009,62 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               </button>
             </form>
 
-            {/* Simulated Live Mailbox Console Overlay for Testing & Inspection */}
+            {/* Firebase Email Verification + Vault Code Handshake */}
             <div className="bg-white/[0.02] border border-border-color rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between text-[9px] font-mono font-bold text-slate-400 uppercase tracking-widest border-b border-border-color pb-1.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-brand-green animate-pulse"></span>
-                  <span>Companion Mail Console</span>
+                  <span>Firebase Email Verification</span>
                 </div>
-                <span className="text-[8px] text-brand-green">DEV-ENVIRONMENT</span>
+                <span className="text-[8px] text-brand-green">
+                  {auth.currentUser?.emailVerified ? 'VERIFIED' : 'LINK DISPATCHED'}
+                </span>
               </div>
-              <p className="text-[9.5px] text-slate-450 leading-relaxed font-sans">
-                In production, this OTP code is dispatched instantly to your registered inbox using an integrated email API (such as SendGrid or Resend). For testing in sandbox:
+              <p className="text-[9.5px] text-slate-400 leading-relaxed font-sans">
+                A verification email can also be sent via Firebase Auth. Click your verification link or enter the 6-digit vault handshake code below:
               </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!auth.currentUser) {
+                      setAuthError('Sign in with Firebase email/password first to resend email verification.');
+                      return;
+                    }
+                    try {
+                      await sendEmailVerification(auth.currentUser);
+                      setAuthError(null);
+                    } catch (err: any) {
+                      setAuthError(err?.message || 'Unable to resend verification email right now.');
+                    }
+                  }}
+                  className="bg-white/5 hover:bg-white/10 border border-border-color text-slate-200 px-2.5 py-1 rounded-lg text-[9px] font-mono transition cursor-pointer"
+                >
+                  Resend Verification Email
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!auth.currentUser) return;
+                    try {
+                      await auth.currentUser.reload();
+                      if (auth.currentUser.emailVerified && pendingVerificationUser) {
+                        await setDoc(doc(db, 'users', pendingVerificationUser.uid), { isVerified: true }, { merge: true });
+                        setAuthScreen('onboarding_quiz');
+                      } else {
+                        setAuthError('Email link not clicked yet — click the Firebase email link or use your vault code above.');
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/25 text-brand-green px-2.5 py-1 rounded-lg text-[9px] font-mono transition cursor-pointer"
+                >
+                  Check Email Status
+                </button>
+              </div>
               <div className="bg-black/40 border border-brand-green/20 rounded-xl p-3 flex items-center justify-between">
                 <div>
-                  <span className="text-[8px] font-mono text-slate-500 uppercase tracking-wider block">Generated OTP</span>
+                  <span className="text-[8px] font-mono text-slate-500 uppercase tracking-wider block">Vault Handshake Code</span>
                   <span className="text-sm font-semibold tracking-wider font-mono text-white">{verificationCode}</span>
                 </div>
                 <button 
@@ -3910,13 +4072,13 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   onClick={() => {
                     setVerificationInput(verificationCode);
                     setSimulationLogs(logs => [
-                      `[${new Date().toLocaleTimeString()}] Secure OTP copied from dev sandbox automatically.`,
+                      `[${new Date().toLocaleTimeString()}] Vault handshake code applied.`,
                       ...logs
                     ]);
                   }}
                   className="bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/25 text-brand-green px-2 py-1 rounded-lg text-[9px] font-mono transition cursor-pointer"
                 >
-                  Fill Code Automatically
+                  Fill Code
                 </button>
               </div>
             </div>
@@ -5437,30 +5599,26 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <>
                 {/* Market Sentiment (Fear & Greed Index) Widget with Progressive Disclosure (Prep & All) */}
                 {(dashboardPhase === 'all' || dashboardPhase === 'prep') && (
-                  <div id="market-sentiment-widget" className="bg-gradient-to-br from-card-bg/95 to-[#161B22] border border-white/[0.06] rounded-2xl p-3.5 space-y-2.5 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
-              <div className="flex justify-between items-center pb-2 border-b border-border-color">
-                <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-brand-green" />
-                  <div>
-                    <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono">Market Sentiment Companion</h3>
-                    {fngData?.lastUpdated && (
-                      <span className="text-[9px] font-mono text-slate-400 block">
-                        Live Feed • Updated {fngData.lastUpdated}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => fetchFngData(true)}
-                  disabled={fngLoading}
-                  className="flex items-center gap-1.5 text-[9.5px] text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1.5 rounded-lg border border-emerald-500/25 transition-all font-mono font-bold cursor-pointer active:scale-95 disabled:opacity-50"
-                  title="Force live sentiment refresh"
-                >
-                  <RefreshCw className={`w-3 h-3 ${fngLoading ? 'animate-spin' : ''}`} />
-                  <span>{fngLoading ? 'SYNCING...' : 'REFRESH LIVE'}</span>
-                </button>
-              </div>
+                  <div id="market-sentiment-widget">
+                    <CollapsiblePanel
+                      title="Market Sentiment Companion"
+                      subtitle={fngData?.lastUpdated ? `Live Feed · Updated ${fngData.lastUpdated}` : 'Fear & Greed Index'}
+                      summary={fngData ? `${fngData.value} / 100 · ${fngData.classification}` : 'Syncing market mood...'}
+                      defaultOpen={false}
+                      icon={<TrendingUp className="w-4 h-4 text-brand-green" />}
+                      headerActions={
+                        <button
+                          type="button"
+                          onClick={() => fetchFngData(true)}
+                          disabled={fngLoading}
+                          className="flex items-center gap-1.5 text-[9.5px] text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg border border-emerald-500/25 transition-all font-mono font-bold cursor-pointer active:scale-95 disabled:opacity-50"
+                          title="Force live sentiment refresh"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${fngLoading ? 'animate-spin' : ''}`} />
+                          <span>{fngLoading ? 'SYNCING...' : 'REFRESH'}</span>
+                        </button>
+                      }
+                    >
 
               {fngLoading && !fngData ? (
                 <div className="py-5 flex flex-col items-center justify-center gap-2">
@@ -5540,7 +5698,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   Unable to align sentiment telemetry.
                 </div>
               )}
-            </div>
+                    </CollapsiblePanel>
+                  </div>
                 )}
 
             {/* Custom Interactive Tab Segment Controls */}
@@ -7132,42 +7291,57 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             {strategySubTab === 'rulebook' && (
               <div className="space-y-4 animate-fade-in">
                 {/* AI Auditing Hub Card */}
-                <div className="relative overflow-hidden bg-[#0D1117]/80 hover:bg-[#0D1117]/95 border border-brand-green/20 rounded-2xl p-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 shadow-xl transition-all">
-                  {/* Decorative faint grid/lights */}
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-brand-green/5 rounded-full blur-2xl pointer-events-none" />
-                  
-                  <div className="space-y-1 text-left font-sans flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-brand-green animate-pulse" />
-                      <span className="text-[8px] font-mono uppercase bg-brand-green/10 border border-brand-green/20 text-brand-green px-1.5 py-0.5 rounded font-bold">
-                        AI COGNITIVE PLAN COACH
-                      </span>
-                    </div>
-                    <h3 className="text-sm font-bold text-white tracking-tight">AI Strategic Plan Integrity Audit</h3>
+                <CollapsiblePanel
+                  title="AI Strategic Plan Integrity Audit"
+                  subtitle="AI Cognitive Plan Coach"
+                  summary="Detect conceptual loopholes, risk parameter gaps & missing cooldown breakers"
+                  defaultOpen={false}
+                  icon={<Sparkles className="w-4 h-4 text-brand-green" />}
+                  headerActions={
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeTradingPlan}
+                      disabled={isAnalyzingPlan}
+                      className="text-[10px] font-mono font-bold bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/35 text-brand-green py-1.5 px-3 rounded-lg cursor-pointer transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                    >
+                      {isAnalyzingPlan ? (
+                        <>
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>AUDITING...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Brain className="w-3 h-3" />
+                          <span>AUDIT PLAN</span>
+                        </>
+                      )}
+                    </button>
+                  }
+                >
+                  <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                     <p className="text-[10.5px] text-slate-400 leading-relaxed max-w-xl">
                       Evaluate your six structured modules with our proprietary hedge-fund-grade Performance Psychologist algorithm. Detect conceptual loopholes, risk parameter consistency gaps, and lack of mental cooldown breakers.
                     </p>
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeTradingPlan}
+                      disabled={isAnalyzingPlan}
+                      className="w-full md:w-auto text-[10px] font-mono font-bold bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/35 text-brand-green py-2 px-4 rounded-xl cursor-pointer transition flex items-center justify-center gap-1.5 shrink-0 active:scale-95 disabled:opacity-50"
+                    >
+                      {isAnalyzingPlan ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>AUDITING SYSTEM RULES...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Brain className="w-3.5 h-3.5" />
+                          <span>Run Full Integrity Audit</span>
+                        </>
+                      )}
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={handleAnalyzeTradingPlan}
-                    disabled={isAnalyzingPlan}
-                    className="w-full md:w-auto text-[10px] font-mono font-bold bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/35 text-brand-green py-2.5 px-4 rounded-xl cursor-pointer transition flex items-center justify-center gap-1.5 self-stretch md:self-auto shrink-0 active:scale-95 disabled:opacity-50 font-bold"
-                  >
-                    {isAnalyzingPlan ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>AUDITING SYSTEM RULES...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Brain className="w-3.5 h-3.5 animate-bounce" />
-                        <span>AUDIT PLAN INTEGRITY</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                </CollapsiblePanel>
 
                 {/* 6 Category Bento Grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -8055,15 +8229,13 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </div>
 
                 {/* Goals Section with checkboxes */}
-                <div className="bg-card-bg border border-border-color rounded-2xl p-4 space-y-3.5 shadow-xl">
-                  <div className="flex items-center justify-between border-b border-border-color pb-2">
-                    <div className="flex items-center gap-2 flex-sans text-left">
-                      <Award className="w-4.5 h-4.5 text-brand-green" />
-                      <h3 className="text-sm font-semibold text-white">Periodic Behavioral Goals</h3>
-                    </div>
-                    <span className="text-[8.5px] font-mono text-brand-green bg-brand-green/10 border border-brand-green/20 px-2 py-0.5 rounded-full font-bold">DISCIPLINE MONITOR</span>
-                  </div>
-
+                <CollapsiblePanel
+                  title="Periodic Behavioral Goals"
+                  subtitle="Discipline Monitor"
+                  summary="Daily, weekly & monthly execution targets"
+                  defaultOpen={false}
+                  icon={<Award className="w-4 h-4 text-brand-green" />}
+                >
                   <div className="space-y-3">
                     {/* Daily Goal Card */}
                     <div className="bg-[#161B22] border border-border-color rounded-xl p-3 flex justify-between items-center gap-2.5">
@@ -8158,7 +8330,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                       </label>
                     </div>
                   </div>
-                </div>
+                </CollapsiblePanel>
               </div>
             )}
 
@@ -8286,15 +8458,19 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
                             let syncedTrades: any[] = [];
                             let source = 'direct_handshake';
+                            let requiresBridge = false;
+                            let syncMessage = '';
+                            const isDemoUser = !user?.userId || user.userId === 'u_guest' || user.userId === 'u1';
                             try {
-                              const resRef = await fetch(getApiUrl('/api/mt-sync'), {
+                              const resRef = await apiFetch('/api/mt-sync', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
                                   accountNumber: accountNum,
                                   brokerServer: serverName,
                                   platformType: platformType,
-                                  apiKey: apiKey
+                                  apiKey: apiKey,
+                                  allowDemoFallback: isDemoUser
                                 })
                               });
                               
@@ -8304,14 +8480,28 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                 if (syncRes.success && Array.isArray(syncRes.trades)) {
                                   syncedTrades = syncRes.trades;
                                   source = syncRes.source || 'direct_handshake';
+                                  requiresBridge = Boolean(syncRes.requiresBridge);
+                                  syncMessage = syncRes.message || '';
                                 }
                               }
                             } catch {
-                              // Fall back to local simulated ledger
+                              if (isDemoUser) {
+                                syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                              }
                             }
 
-                            if (syncedTrades.length === 0) {
+                            if (syncedTrades.length === 0 && isDemoUser && !requiresBridge) {
                               syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                            }
+
+                            if (requiresBridge && syncedTrades.length === 0) {
+                              setTradeSuccessToast(syncMessage || 'Run sync_script.py on your desktop MetaTrader terminal to push real history.');
+                              setTimeout(() => setTradeSuccessToast(null), 5000);
+                              setSimulationLogs(logs => [
+                                `[${new Date().toLocaleTimeString()}] ℹ️ [MT-SYNC] ${syncMessage || `No uploaded history found for #${accountNum}. Download & run sync_script.py in MetaTrader.`}`,
+                                ...logs
+                              ]);
+                              return;
                             }
 
                             if (syncedTrades.length > 0) {
@@ -8342,7 +8532,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
                               setSimulationLogs(logs => [
                                 `[${new Date().toLocaleTimeString()}] ✅ [MT-SYNC] Pulled ${syncedTrades.length} history items for #${accountNum} (${platformType}) from server: ${serverName}`,
-                                `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced successfully (${source === 'terminal_script' ? 'FROM PYTHON CLI INTERFACE' : 'VIA DIRECT HANDSHAKE'})`,
+                                `[${new Date().toLocaleTimeString()}] 💾 [LEDGER] Synced successfully (${source === 'terminal_script' ? 'FROM PYTHON CLI INTERFACE' : 'DEMO SAMPLE STREAM'})`,
                                 ...logs
                               ]);
                             }
@@ -8585,15 +8775,19 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
 
                             let syncedTrades: any[] = [];
                             let source = 'direct_handshake';
+                            let requiresBridge = false;
+                            let syncMessage = '';
+                            const isDemoUser = !user?.userId || user.userId === 'u_guest' || user.userId === 'u1';
                             try {
-                              const resRef = await fetch(getApiUrl('/api/mt-sync'), {
+                              const resRef = await apiFetch('/api/mt-sync', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
                                   accountNumber: accountNum,
                                   brokerServer: serverName,
                                   platformType: platformType,
-                                  apiKey: apiKey
+                                  apiKey: apiKey,
+                                  allowDemoFallback: isDemoUser
                                 })
                               });
                               
@@ -8603,17 +8797,31 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                 if (syncRes.success && Array.isArray(syncRes.trades)) {
                                   syncedTrades = syncRes.trades;
                                   source = syncRes.source || 'direct_handshake';
+                                  requiresBridge = Boolean(syncRes.requiresBridge);
+                                  syncMessage = syncRes.message || '';
                                 }
                               }
                             } catch {
-                              // Fall back to local simulated ledger
+                              if (isDemoUser) {
+                                syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                              }
                             }
 
-                            if (syncedTrades.length === 0) {
+                            if (syncedTrades.length === 0 && isDemoUser && !requiresBridge) {
                               syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
                             }
 
                             setPerfSyncLoading(false);
+
+                            if (requiresBridge && syncedTrades.length === 0) {
+                              setTradeSuccessToast(syncMessage || 'Run sync_script.py on your desktop MetaTrader terminal to push real history.');
+                              setTimeout(() => setTradeSuccessToast(null), 5000);
+                              setSimulationLogs(logs => [
+                                `[${new Date().toLocaleTimeString()}] ℹ️ [MT-SYNC] ${syncMessage || `No uploaded history found for #${accountNum}. Download & run sync_script.py.`}`,
+                                ...logs
+                              ]);
+                              return;
+                            }
 
                             if (syncedTrades.length > 0) {
 
@@ -10098,7 +10306,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 In MT4/5 desktop, navigate to <strong className="text-slate-200 font-bold">Tools → Options → Expert Advisors</strong>. Check <span className="text-slate-300">"Allow WebRequest for listed URL"</span> and add:
               </p>
               <div className="bg-black/80 font-mono text-[9px] text-[#22C55E] p-1.5 rounded border border-border-color text-center mt-1 select-all break-all leading-snug">
-                http://localhost:3000
+                {typeof window !== 'undefined' ? window.location.origin : 'https://your-app-domain'}
               </div>
             </div>
 
@@ -10118,31 +10326,42 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               </button>
             </div>
 
-            {/* Code Field */}
-            <div className="space-y-1">
+            {/* Code Field + Direct Downloadable EA File */}
+            <div className="space-y-2">
               <div className="flex justify-between items-center text-[8.5px] font-mono text-slate-400">
                 <span>PATH: {mqlPlatform === 'mql5' ? 'MQL5/Experts/TheIntelShield.mq5' : 'MQL4/Experts/TheIntelShield.mq4'}</span>
-                <button 
-                  onClick={() => {
-                    const code = mqlPlatform === 'mql5' ? getMql5Code() : getMql4Code();
-                    navigator.clipboard.writeText(code);
-                    setTradeSuccessToast("MQL guard script copied to clipboard!");
-                    setTimeout(() => setTradeSuccessToast(null), 3500);
-                  }}
-                  className="text-amber-400 font-bold underline hover:text-amber-300 cursor-pointer"
-                >
-                  Copy Script
-                </button>
+                <div className="flex items-center gap-3">
+                  <a
+                    href={mqlPlatform === 'mql5' ? '/TheIntelShield.mq5' : '/TheIntelShield.mq4'}
+                    download={mqlPlatform === 'mql5' ? 'TheIntelShield.mq5' : 'TheIntelShield.mq4'}
+                    className="inline-flex items-center gap-1 text-emerald-400 font-bold underline hover:text-emerald-300 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download .{mqlPlatform === 'mql5' ? 'mq5' : 'mq4'}</span>
+                  </a>
+                  <button 
+                    onClick={() => {
+                      const uid = user?.userId || 'u_guest';
+                      const code = mqlPlatform === 'mql5' ? getMql5Code(uid) : getMql4Code(uid);
+                      navigator.clipboard.writeText(code);
+                      setTradeSuccessToast("MQL guard script copied to clipboard!");
+                      setTimeout(() => setTradeSuccessToast(null), 3500);
+                    }}
+                    className="text-amber-400 font-bold underline hover:text-amber-300 cursor-pointer"
+                  >
+                    Copy Script
+                  </button>
+                </div>
               </div>
               <pre className="bg-black text-[8px] text-[#22C55E] font-mono p-3 rounded-xl border border-border-color max-h-48 overflow-y-auto select-all overflow-x-auto scrollbar-thin leading-normal text-left">
-                {mqlPlatform === 'mql5' ? getMql5Code() : getMql4Code()}
+                {mqlPlatform === 'mql5' ? getMql5Code(user?.userId || 'u_guest') : getMql4Code(user?.userId || 'u_guest')}
               </pre>
             </div>
 
             <div className="bg-[#1E1112] border border-red-500/15 p-3 rounded-xl">
               <span className="font-bold text-red-500 uppercase text-[8.5px] tracking-wider block mb-1">2. Compile & Activate Guard</span>
               <p className="text-[10px] leading-normal text-slate-400 font-sans">
-                Press <kbd className="bg-black text-white px-1 py-0.5 rounded text-[9px]">F4</kbd> in your MetaTrader terminal workspace, build an Expert EA file, paste this script, and click <strong className="text-white">Compile</strong>. Drop the compiled EA on any chart to activate loopback autotrade safety.
+                Drop the downloaded <code className="text-white">.mq5</code> / <code className="text-white">.mq4</code> Expert Advisor into your MetaTrader <code className="text-white">Experts/</code> folder, press <kbd className="bg-black text-white px-1 py-0.5 rounded text-[9px]">F4</kbd> &amp; click <strong className="text-white">Compile</strong>. Allow your host URL under <strong className="text-white">Tools → Options → Expert Advisors → WebRequest</strong>.
               </p>
             </div>
           </div>
@@ -10425,127 +10644,147 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
   );
 }
 
-// Static MQL Script Builders for full client-side export (Feature 2)
-function getMql5Code(): string {
+// Production MQL5/MQL4 Shield EA Generators matching /public/TheIntelShield.mq5 & .mq4
+function getMql5Code(userId = "u_guest"): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   return `//+------------------------------------------------------------------+
 //|                                               TheIntelShield.mq5 |
-//|                 Copyright 2026, The Intel capital preservation   |
-//|                        Clinical decision cognitive lock expert   |
+//|                     Copyright 2026, The Intel Capital Guard      |
+//|         Real-time Behavioral & Pre-News Volatility Lock EA (MT5) |
 //+------------------------------------------------------------------+
-#property copyright "The Intel Security Group"
-#property link      "https://theintel.io"
-#property version   "1.00"
-#property description "Automated capital security & behavioral cognitive locker."
+#property copyright "The Intel"
+#property link      "${origin}"
+#property version   "2.00"
+#property strict
 
-input string   ApiUrl       = "http://localhost:3000/api/lock-status"; // Local/Cloud Host Link
-input int      PollSeconds  = 3;                                       // Polling Frequency
-input string   UserId       = "u_guest";                               // User Identifier
+#include <Trade\\Trade.mqh>
+CTrade intelTrade;
 
-datetime lastPollTime = 0;
+input string ApiUrl             = "${origin}/api/lock-status";
+input string UserId             = "${userId}";
+input int    PollSeconds        = 3;
+input bool   CloseOpenPositions = true;
+input bool   DeletePendingOrders= true;
+input bool   HaltExpertOnLock   = false;
+
+datetime g_lastPoll = 0;
+bool     g_isLocked = false;
 
 int OnInit()
 {
-   Print("The Intel Guard Shield EA (MT5) is active and running.");
+   EventSetTimer(MathMax(1, PollSeconds));
    CheckLockStatus();
    return(INIT_SUCCEEDED);
 }
 
+void OnDeinit(const int reason) { EventKillTimer(); Comment(""); }
+void OnTimer() { CheckLockStatus(); }
+
 void OnTick()
 {
-   datetime now = TimeCurrent();
-   if(now - lastPollTime >= PollSeconds)
-   {
-      CheckLockStatus();
-      lastPollTime = now;
-   }
+   if(TimeCurrent() - g_lastPoll >= PollSeconds) CheckLockStatus();
+   if(g_isLocked && (CloseOpenPositions || DeletePendingOrders)) ForceLockdown();
 }
 
 void CheckLockStatus()
 {
+   g_lastPoll = TimeCurrent();
    char post[], result[];
    string headers;
-   string url = ApiUrl + "?userId=" + UserId;
-   int timeout = 3000;
-   
-   int res = WebRequest("GET", url, NULL, timeout, post, result, headers);
+   int res = WebRequest("GET", ApiUrl + "?userId=" + UserId, "", NULL, 3000, post, 0, result, headers);
    if(res == -1) {
-      Comment("🛡️ Check API loopback server. Enable options under WebRequests.");
+      Comment("Check WebRequest allowlist for: ", ApiUrl);
       return;
    }
-   
-   string responseText = CharArrayToString(result);
-   // Simple JSON parsing sequence
-   if(StringFind(responseText, "\\"locked\\":true") != -1)
+   string body = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
+   g_isLocked = (StringFind(body, "\\"locked\\":true") != -1);
+   if(g_isLocked)
    {
-      Comment("🔒 COOLDOWN LOCK ACTIVE - ORDERING DISALLOWED BY THE INTEL SHIELD");
+      Comment("THE INTEL SHIELD: TERMINAL LOCKED - Positions Protected");
       ForceLockdown();
+      if(HaltExpertOnLock) ExpertRemove();
    }
-   else 
+   else
    {
-      Comment("🛡️ The Intel Guard: ACTIVE & ARMED. Autotrading authorized.");
+      Comment("The Intel Guard [MT5]: ARMED & NOMINAL");
    }
 }
 
 void ForceLockdown()
 {
-   // Close all slots dynamically
-   for(int i=PositionsTotal()-1; i>=0; i--)
+   if(CloseOpenPositions)
    {
-      ulong ticket = PositionGetTicket(i);
-      Print("Cognitive breach! Closing active margin position: ", ticket);
+      for(int i=PositionsTotal()-1; i>=0; i--)
+      {
+         ulong ticket = PositionGetTicket(i);
+         if(ticket > 0) intelTrade.PositionClose(ticket);
+      }
    }
-   ExpertRemove(); // Disable auto-trading automatically to guard capital
+   if(DeletePendingOrders)
+   {
+      for(int i=OrdersTotal()-1; i>=0; i--)
+      {
+         ulong ord = OrderGetTicket(i);
+         if(ord > 0) intelTrade.OrderDelete(ord);
+      }
+   }
 }`;
 }
 
-function getMql4Code(): string {
+function getMql4Code(userId = "u_guest"): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   return `//+------------------------------------------------------------------+
 //|                                               TheIntelShield.mq4 |
-//|                 Copyright 2026, The Intel capital preservation   |
-//|                        Clinical decision cognitive lock expert   |
+//|                     Copyright 2026, The Intel Capital Guard      |
+//|         Real-time Behavioral & Pre-News Volatility Lock EA (MT4) |
 //+------------------------------------------------------------------+
-#property copyright "The Intel Security Group"
-#property link      "https://theintel.io"
-#property version   "1.00"
+#property copyright "The Intel"
+#property link      "${origin}"
+#property version   "2.00"
 #property strict
 
-input string   ApiUrl       = "http://localhost:3000/api/lock-status"; // Local/Cloud Host Link
-input int      PollSeconds  = 3;                                       // Polling Frequency
-input string   UserId       = "u_guest";                               // User Identifier
+input string ApiUrl             = "${origin}/api/lock-status";
+input string UserId             = "${userId}";
+input int    PollSeconds        = 3;
+input bool   CloseOpenPositions = true;
+input bool   DeletePendingOrders= true;
 
-datetime lastPollTime = 0;
+datetime g_lastPoll = 0;
+bool     g_isLocked = false;
 
 int OnInit()
 {
-   Print("The Intel Guard Shield EA (MT4) is active and running.");
+   EventSetTimer(MathMax(1, PollSeconds));
    CheckLockStatus();
    return(INIT_SUCCEEDED);
 }
 
+void OnDeinit(const int reason) { EventKillTimer(); Comment(""); }
+void OnTimer() { CheckLockStatus(); }
+
 void OnTick()
 {
-   datetime now = TimeCurrent();
-   if(now - lastPollTime >= PollSeconds)
-   {
-      CheckLockStatus();
-      lastPollTime = now;
-   }
+   if(TimeCurrent() - g_lastPoll >= PollSeconds) CheckLockStatus();
+   if(g_isLocked && (CloseOpenPositions || DeletePendingOrders)) ForceLockdownMT4();
 }
 
 void CheckLockStatus()
 {
+   g_lastPoll = TimeCurrent();
    char post[], result[];
    string headers;
-   string url = ApiUrl + "?userId=" + UserId;
-   
-   int res = WebRequest("GET", url, NULL, NULL, 3000, post, 0, result, headers);
+   int res = WebRequest("GET", ApiUrl + "?userId=" + UserId, "", NULL, 3000, post, 0, result, headers);
    if(res == -1) return;
-   
-   string responseText = CharArrayToString(result);
-   if(StringFind(responseText, "\\"locked\\":true") != -1)
+   string body = CharArrayToString(result);
+   g_isLocked = (StringFind(body, "\\"locked\\":true") != -1);
+   if(g_isLocked)
    {
-      Comment("🔒 COOLDOWN LOCK ACTIVE - ORDERING DISALLOWED BY THE INTEL SHIELD");
+      Comment("THE INTEL SHIELD: TERMINAL LOCKED - Orders Protected");
       ForceLockdownMT4();
+   }
+   else
+   {
+      Comment("The Intel Guard [MT4]: ARMED & NOMINAL");
    }
 }
 
@@ -10553,9 +10792,16 @@ void ForceLockdownMT4()
 {
    for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
-      if(OrderSelect(i, SELECT_BY_POS, MODE_TRADES))
+      if(!OrderSelect(i, SELECT_BY_POS, MODE_TRADES)) continue;
+      int type = OrderType();
+      if(CloseOpenPositions && (type == OP_BUY || type == OP_SELL))
       {
-         Print("Closing active order ticket: ", OrderTicket());
+         double px = (type == OP_BUY) ? MarketInfo(OrderSymbol(), MODE_BID) : MarketInfo(OrderSymbol(), MODE_ASK);
+         OrderClose(OrderTicket(), OrderLots(), px, 10, clrRed);
+      }
+      else if(DeletePendingOrders && type > OP_SELL)
+      {
+         OrderDelete(OrderTicket(), clrRed);
       }
    }
 }`;

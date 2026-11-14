@@ -11,9 +11,11 @@ interface TradingViewWidgetProps {
 // Convert internal ticker symbol to standard TradingView ticker
 export function mapToTradingViewSymbol(symbol: string): string {
   const s = symbol.toUpperCase();
+  if (s.includes('US02Y') || s.includes('2Y') || s.includes('US2Y')) return 'TVC:US02Y';
+  if (s.includes('US10Y') || s.includes('10Y') || s.includes('US10')) return 'TVC:US10Y';
   if (s.includes('XAU') || s.includes('GOLD')) return 'TVC:GOLD';
-  if (s.includes('US100') || s.includes('NAS') || s.includes('NQ')) return 'NASDAQ:NDX';
-  if (s.includes('US30') || s.includes('DOW') || s.includes('YM')) return 'DJ:DJI';
+  if (s.includes('US100') || s.includes('NAS') || s.includes('NQ') || s.includes('NDX')) return 'NASDAQ:NDX';
+  if (s.includes('US30') || s.includes('DOW') || s.includes('YM') || s.includes('DJI')) return 'DJ:DJI';
   if (s.includes('EUR')) return 'FX:EURUSD';
   if (s.includes('GBP')) return 'FX:GBPUSD';
   if (s.includes('JPY')) return 'FX:USDJPY';

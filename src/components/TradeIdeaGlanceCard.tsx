@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { KronosRiskAuditor } from './KronosRiskAuditorModal';
 import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
+import { MacroAiTradeAuditorModal } from './macro/MacroAiTradeAuditorModal';
 import { getAssetBasePrice } from '../lib/kronosService';
 import { 
   getLiveMarketQuote,
@@ -30,6 +31,7 @@ import {
   clearCustomPriceOverride,
   subscribeToMarketQuotes
 } from '../lib/marketPriceService';
+import { resolveUnifiedAssetDirection } from '../lib/macroBiasStore';
 
 export interface TradeIdeaSetup {
   symbol: string;
@@ -109,6 +111,51 @@ const PRESET_IDEAS: TradeIdeaSetup[] = [
     psychologicalDirective: 'Never chase opening gap moves. If the opening 30-minute bar is an outside engulfing candle, cancel pending limit orders.'
   },
   {
+    symbol: 'GBPUSD',
+    displayName: 'GBP/USD',
+    assetClass: 'Forex',
+    direction: 'Sell',
+    conviction: 80,
+    timeHorizon: 'London / NY Overlap',
+    headlineThesis: 'U.S. Rate Carry & DXY Strength Suppress Sterling',
+    situationContext: 'Firm U.S. front-end Treasury yields and resilient DXY bid keep GBP/USD rallies capped under London supply blocks.',
+    structuralPattern: 'Sweep of Asian/London session highs followed by a bearish Market Structure Shift and displacement below VWAP.',
+    invalidationContext: 'Sustained 1-hour close back above London high and DXY weakness below -0.20% invalidates bearish continuation.',
+    targetObjective: 'Expansion toward prior day Sell-Side Liquidity (SSL) lows and weekly discount demand.',
+    timingAndRisk: 'London / NY overlap (07:30 – 11:00 EDT) | Max 1.0% Equity; trim risk around UK/US tier-1 prints.',
+    psychologicalDirective: 'Avoid premature bottom-picking in Cable; wait for confirmed structural displacement rather than anticipating reversals.'
+  },
+  {
+    symbol: 'USDJPY',
+    displayName: 'USD/JPY',
+    assetClass: 'Forex',
+    direction: 'Buy',
+    conviction: 82,
+    timeHorizon: 'Session Carry Continuation',
+    headlineThesis: 'US-Japan Yield Spread Expansion Fuels Carry Demand',
+    situationContext: 'Elevated U.S. 2Y/10Y Treasury yields alongside firm DXY momentum sustain institutional carry inflows into USD/JPY.',
+    structuralPattern: 'London/NY pullback holding above session VWAP and rebounding from unmitigated 15m Bullish FVG support.',
+    invalidationContext: 'Sharp US 2Y yield drop (< -4 bps) or sustained 1H close below session VWAP invalidates carry longs.',
+    targetObjective: 'Continuation toward overhead Buy-Side Liquidity (BSL) highs and round-number resistance.',
+    timingAndRisk: 'Tokyo fix & NY morning rates session (08:00 – 11:30 EDT) | Max 1.0% Equity; respect sharp intervention wicks.',
+    psychologicalDirective: 'Size sensibly against Japanese MOF verbal intervention headlines; never widen stops if yields break down.'
+  },
+  {
+    symbol: 'DXY',
+    displayName: 'Dollar Index (DXY)',
+    assetClass: 'Forex',
+    direction: 'Buy',
+    conviction: 81,
+    timeHorizon: 'Macro Rates Driver',
+    headlineThesis: 'Hawkish Policy Pricing & Sticky Inflation Anchor USD',
+    situationContext: 'Reflationary inflation risks and firm 2Y Treasury yields underpin broad Dollar Index accumulation across G10 crosses.',
+    structuralPattern: 'Higher-low consolidation reclaiming session VWAP with rising yield-differential confirmation.',
+    invalidationContext: 'Dovish yield repricing (-5 bps on 2Y) and structural break below session SSL lows invalidate the long bias.',
+    targetObjective: 'Push toward prior week Buy-Side Liquidity (BSL) highs and upper fair value balance.',
+    timingAndRisk: 'Post-news confirmation wave (08:35 – 11:30 EDT) | Benchmark confirmation index for FX/Gold allocation.',
+    psychologicalDirective: 'Use DXY as your macro compass: avoid fighting its confirmed 15m/1H trend across EURUSD, GBPUSD, and XAUUSD.'
+  },
+  {
     symbol: 'BTCUSD',
     displayName: 'Bitcoin (BTC/USD)',
     assetClass: 'Crypto',
@@ -130,105 +177,300 @@ export interface LiveMarketContext {
   realYieldBps?: number;
   dxyPct?: number;
   us2yChangeBps?: number;
+  us2yRate?: number;
+  us10yRate?: number;
+  dxyPrice?: number;
   goldPct?: number;
   nasdaqPct?: number;
+  us30Pct?: number;
+  btcPct?: number;
   fedProbCut?: number;
+  eventGoldBias?: 'Bullish' | 'Bearish' | 'Neutral' | 'Conflicted';
+  eventUsdBias?: 'Bullish' | 'Bearish' | 'Neutral' | 'Conflicted';
+  eventNasdaqBias?: 'Bullish' | 'Bearish' | 'Neutral' | 'Conflicted';
+  eventUs30Bias?: 'Bullish' | 'Bearish' | 'Neutral' | 'Conflicted';
+  eventTitle?: string;
   lastUpdated?: string;
 }
 
 export function resolveDynamicIdea(base: TradeIdeaSetup, live?: LiveMarketContext): TradeIdeaSetup {
   if (!live) return base;
 
-  const realYield = live.realYieldBps ?? -4;
-  const dxy = live.dxyPct ?? 0.22;
   const regime = live.activeRegime || 'REFLATION';
+  const verdict = resolveUnifiedAssetDirection(base.symbol, live);
+  const eventNote = live.eventTitle ? ` Active Catalyst: ${live.eventTitle}.` : '';
+  const sym = base.symbol;
 
-  if (base.symbol === 'XAUUSD') {
-    // Gold macro reaction function:
-    // Real yields falling (-0.8 correlation) or DXY soft or Reflation/Stagflation -> Institutional Gold BUY
-    const isBullish = realYield <= 0 || dxy < 0.1 || ['REFLATION', 'STAGFLATION'].includes(regime);
-    const isBearish = realYield > 4 && dxy > 0.35;
-
-    if (isBullish) {
+  if (sym === 'XAUUSD') {
+    if (verdict.direction === 'Buy') {
       return {
         ...base,
         direction: 'Buy',
-        conviction: Math.min(94, Math.max(78, 88 - (realYield > 0 ? realYield * 2 : Math.abs(realYield)))),
+        conviction: verdict.conviction,
         timeHorizon: 'London / NY Overlap Session',
-        headlineThesis: 'Gold Upside Expansion on Softening Real Yields & Central Bank Inflows',
-        situationContext: `10-Year Real Yields softening (${realYield <= 0 ? realYield : `+${realYield}`} bps) under the ${regime} regime removes valuation friction for non-yielding bullion. DXY momentum remains contained, while institutional and central bank accumulation reinforces strong structural demand above key liquidity pools.`,
-        structuralPattern: 'Asian session low liquidity sweep followed by 5m Market Structure Shift (MSS) reclaiming daily VWAP with positive volume delta.',
-        invalidationContext: 'Sustained 15m candle close below the session liquidity sweep low or aggressive spike in 10Y real yields above +5 bps invalidates the long thesis.',
-        targetObjective: 'Expansion toward buy-side liquidity resting at previous week high & key $4,180 resistance balance.',
+        headlineThesis: 'Gold Upside Expansion on Softening Real Yields & Dovish Macro Flow',
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Asian/London session low liquidity sweep (SSL) followed by 5m/15m Market Structure Shift (MSS) reclaiming session VWAP with positive delta.',
+        invalidationContext: 'Sustained 15m candle close below the session SSL sweep low or aggressive spike in 10Y real yields above +5 bps invalidates the long thesis.',
+        targetObjective: 'Expansion toward buy-side liquidity (BSL) resting at previous session/week highs.',
         timingAndRisk: 'London / NY overlap (08:00 – 11:30 EDT) | Max 1.0% Equity with trailing stop armed at 1.5R in profit.',
-        psychologicalDirective: 'Patience on the pullback: Enter on discount retracements into 15m Fair Value Gaps rather than chasing green breakouts.'
+        psychologicalDirective: 'Patience on the pullback: Enter on discount retracements into 15m Bullish Fair Value Gaps rather than chasing extended green candles.'
       };
-    } else if (isBearish) {
+    }
+
+    if (verdict.direction === 'Sell') {
       return {
         ...base,
         direction: 'Sell',
-        conviction: 75,
-        timeHorizon: 'Intraday Retracement',
-        headlineThesis: 'Tactical Bullion Pullback on Real Yield Expansion & Dollar Surge',
-        situationContext: `Surging real yields (+${realYield} bps) and strong USD demand (+${dxy}%) create immediate valuation friction for bullion, prompting short-term institutional profit-taking.`,
-        structuralPattern: 'Rejection at daily high liquidity pool followed by bearish change of character (CHoCH) on 15m chart.',
-        invalidationContext: 'Sustained 1-hour candle acceptance above session high invalidates bearish pullback continuation.',
-        targetObjective: 'Retracement toward institutional discount order block and session Point of Control (POC).',
-        timingAndRisk: 'NY afternoon session | Max 0.5% Equity on tight risk.',
-        psychologicalDirective: 'Respect the higher-timeframe secular trend: Keep short position size strictly capped at 0.5% equity.'
+        conviction: verdict.conviction,
+        timeHorizon: 'Intraday Bearish Trend / Distribution',
+        headlineThesis: `Gold Bearish Setup — ${regime} & USD/Yield Friction Pressures Bullion`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Sweep & rejection of Buy-Side Liquidity (BSL) at session highs followed by a bearish Market Structure Shift (MSS) and Premium Bearish FVG retest below VWAP.',
+        invalidationContext: 'Sustained 15m/1h candle acceptance back above the bearish MSS swing high / BSL pool and weakening DXY (< -0.2%) invalidates the short thesis.',
+        targetObjective: 'Bearish expansion toward resting Sell-Side Liquidity (SSL) lows and institutional discount demand order blocks.',
+        timingAndRisk: 'NY session / post-catalyst repricing | Max 0.75% Equity with stop anchored outside 15m Kronos noise band.',
+        psychologicalDirective: 'Do not catch falling knives or fight USD strength: align with the active Macro Terminal Sell bias until yields/DXY reverse.'
       };
-    } else {
+    }
+
+    return {
+      ...base,
+      direction: 'Wait',
+      conviction: verdict.conviction,
+      timeHorizon: 'Equilibrium Consolidation',
+      headlineThesis: 'DXY Pressure vs. Safe-Haven Support — Range Equilibrium',
+      situationContext: `${verdict.reason}${eventNote}`,
+      structuralPattern: 'Multi-session range consolidation without directional commitment. Price oscillating between BSL and SSL boundaries with contracting volume.',
+      invalidationContext: 'Remain hands-off inside mid-range equilibrium. Setup only activates upon confirmed structural breakout and retest of session extremes.',
+      targetObjective: 'Mean-reversion targeting internal session Point of Control (POC) and opposing range boundaries only.',
+      timingAndRisk: 'Wait for volume breakout | Max 0.75% Equity once confirmed.',
+      psychologicalDirective: 'Do not force trades in tight consolidation. Accepting "No Trade" as an active institutional position preserves capital.'
+    };
+  }
+
+  if (sym === 'NASDAQ') {
+    if (verdict.direction === 'Sell') {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: verdict.conviction,
+        timeHorizon: 'Intraday Bearish Repricing',
+        headlineThesis: `Tech Valuation Compression Under ${regime} & Yield Pressure`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Rejection at session BSL highs followed by bearish MSS breakdown below session VWAP and Bearish FVG supply retest.',
+        invalidationContext: 'Reclaim and 15m acceptance back above VWAP & pre-market high invalidates short continuation.',
+        targetObjective: 'Continuation toward lower session SSL and unfilled discount gaps.',
+        psychologicalDirective: 'Respect equity distribution flows: avoid buying early NY dips while yields and DXY remain elevated.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
       return {
         ...base,
         direction: 'Wait',
-        conviction: 68,
-        timeHorizon: 'Equilibrium Consolidation',
-        headlineThesis: 'DXY Rebound Pressure vs. Long-Term Lower Rate Support',
-        situationContext: `Two-way conflicting order flow: DXY moving (${dxy >= 0 ? `+${dxy}%` : `${dxy}%`}) while 10Y Real Yields track at ${realYield} bps. Central bank gold accumulation protects the floor, but lack of directional real-yield breakout warrants patience.`,
-        structuralPattern: 'Multi-session range consolidation without directional commitment. Price oscillating between session balance boundaries with contracting volume.',
-        invalidationContext: 'Remain hands-off inside mid-range equilibrium. Setup only activates upon confirmed structural breakout and retest of session extremes.',
-        targetObjective: 'Mean-reversion targeting internal session Point of Control (POC) and opposing range boundaries only.',
-        timingAndRisk: 'Wait for volume breakout | Max 0.75% Equity once confirmed.',
-        psychologicalDirective: 'Do not force trades in tight consolidation. Accepting "No Trade" as an active institutional position preserves capital for A+ setups.'
+        conviction: verdict.conviction,
+        timeHorizon: 'Opening Balance Consolidation',
+        headlineThesis: `Nasdaq Equilibrium — Balanced ${regime} Discount-Rate Flows`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Opening range rotation around session VWAP with conflicting tech mega-cap breadth and yield signals.',
+        invalidationContext: 'Stand aside inside opening balance until clear 15m displacement establishes trend direction.',
+        targetObjective: 'Opposing opening-range liquidity pools once directional breakout confirms.',
+        psychologicalDirective: 'Avoid choppy mid-range scalps; let institutional order flow break equilibrium first.'
       };
     }
-  }
-
-  if (base.symbol === 'NASDAQ') {
-    const isBullish = realYield <= 1;
-    return {
-      ...base,
-      direction: isBullish ? 'Buy' : 'Wait',
-      conviction: isBullish ? 88 : 70,
-      situationContext: `10-Year U.S. Real Yields tracking (${realYield <= 0 ? realYield : `+${realYield}`} bps) under the ${regime} regime. Lower discount rates create strong institutional duration tailwinds for mega-cap tech multiple expansion.`
-    };
-  }
-
-  if (base.symbol === 'US30') {
     return {
       ...base,
       direction: 'Buy',
-      conviction: 82,
-      situationContext: `Current ${regime} regime supports rotation into cyclicals and industrials as resilient consumer data and corporate earnings persist.`
+      conviction: verdict.conviction,
+      situationContext: `${verdict.reason}${eventNote}`
     };
   }
 
-  if (base.symbol === 'EURUSD') {
-    const isDollarStrong = dxy > 0;
-    return {
-      ...base,
-      direction: isDollarStrong ? 'Sell' : 'Buy',
-      conviction: 80,
-      situationContext: `Transatlantic yield spread divergence continues to steer currency flows. USD momentum (${dxy >= 0 ? `+${dxy}%` : `${dxy}%`}) defines structural order flow boundaries.`
-    };
-  }
-
-  if (base.symbol === 'BTCUSD') {
+  if (sym === 'US30') {
+    if (verdict.direction === 'Sell') {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: verdict.conviction,
+        timeHorizon: 'NY Risk-Off Rotation',
+        headlineThesis: `Cyclical Equity Pullback on ${regime} Financial Tightening`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Opening drive rejection at prior session highs followed by 15m bearish MSS and breakdown below session VWAP.',
+        invalidationContext: 'Sustained 15m reclaim back above session VWAP and opening swing high invalidates the short thesis.',
+        targetObjective: 'Rotation down toward prior day Sell-Side Liquidity (SSL) and unfilled discount value area.',
+        psychologicalDirective: 'Do not fade heavy NYSE breadth selling; follow displacement back into lower demand.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: verdict.conviction,
+        timeHorizon: 'Session VWAP Balance',
+        headlineThesis: `US30 Consolidation Near Session VWAP (${regime})`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Sideways balance between NYSE opening highs and lows with muted cumulative delta.',
+        invalidationContext: 'No trade inside mid-range chop; wait for confirmed breakout & retest outside initial balance.',
+        targetObjective: 'Internal POC rotation or confirmed range-expansion boundary test.',
+        psychologicalDirective: 'Patience prevents death by a thousand cuts during flat cyclical sessions.'
+      };
+    }
     return {
       ...base,
       direction: 'Buy',
-      conviction: 78,
-      situationContext: `Global liquidity expansion and institutional spot ETF net inflows absorb secondary supply, holding structural support above multi-day moving averages.`
+      conviction: verdict.conviction,
+      headlineThesis: 'Cyclical Rotation & Soft-Landing Support for Dow Industrials',
+      situationContext: `${verdict.reason}${eventNote}`
+    };
+  }
+
+  if (sym === 'EURUSD' || sym === 'GBPUSD') {
+    const pair = sym === 'GBPUSD' ? 'GBP/USD' : 'EUR/USD';
+    if (verdict.direction === 'Buy') {
+      return {
+        ...base,
+        direction: 'Buy',
+        conviction: verdict.conviction,
+        timeHorizon: 'London / NY Rebound',
+        headlineThesis: `Softening USD Carry Drives ${pair} Relief Expansion`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'London session SSL sweep below Asian lows followed by bullish 15m MSS and FVG reclaim above session VWAP.',
+        invalidationContext: '1H close back below Asian/London sweep low or renewed DXY spike above +0.25% invalidates longs.',
+        targetObjective: 'Expansion toward prior day Buy-Side Liquidity (BSL) high and upper London supply.',
+        psychologicalDirective: 'Wait for clean DXY breakdown confirmation before scaling into FX longs.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: verdict.conviction,
+        timeHorizon: 'G10 Consolidation',
+        headlineThesis: `${pair} Range-Bound Pending Catalyst Clarity`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Tight London-to-NY compression lacking clean directional displacement in DXY.',
+        invalidationContext: 'Avoid over-trading narrow FX ranges ahead of scheduled tier-1 U.S. data.',
+        targetObjective: 'Await breakout above session BSL or below SSL with 2Y yield confirmation.',
+        psychologicalDirective: 'Capital preserved in flat FX sessions compounds your edge on trending macro days.'
+      };
+    }
+    return {
+      ...base,
+      direction: 'Sell',
+      conviction: verdict.conviction,
+      headlineThesis: `Transatlantic Yield Divergence & Firm DXY Suppress ${pair}`,
+      situationContext: `${verdict.reason}${eventNote}`
+    };
+  }
+
+  if (sym === 'USDJPY') {
+    if (verdict.direction === 'Sell') {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: verdict.conviction,
+        timeHorizon: 'Carry Unwind Continuation',
+        headlineThesis: `Falling U.S. Yields & Softer DXY Pressure USD/JPY Carry`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Rejection at session BSL highs followed by bearish MSS breakdown below VWAP aligned with sliding 2Y yields.',
+        invalidationContext: 'Rebound in 2Y yields (+4 bps) and 1H reclaim above session swing high invalidates shorts.',
+        targetObjective: 'Downside unwind toward resting Sell-Side Liquidity (SSL) and prior session demand lows.',
+        psychologicalDirective: 'Carry unwinds accelerate rapidly—respect trailing stops and never average into losing counter-carry positions.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: verdict.conviction,
+        timeHorizon: 'Policy Spread Balance',
+        headlineThesis: 'USD/JPY Hovering Near Rate Spread Equilibrium',
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Range compression near session VWAP as 2Y yields and risk sentiment offset.',
+        invalidationContext: 'Stand aside until 2Y Treasury yields break trend or MOF/BOJ headlines clarify.',
+        targetObjective: 'Boundary breakout outside Tokyo/London high-low range.',
+        psychologicalDirective: 'Avoid guessing breakouts in yen crosses without bond-market confirmation.'
+      };
+    }
+    return {
+      ...base,
+      direction: 'Buy',
+      conviction: verdict.conviction,
+      situationContext: `${verdict.reason}${eventNote}`
+    };
+  }
+
+  if (sym === 'DXY') {
+    if (verdict.direction === 'Sell') {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: verdict.conviction,
+        timeHorizon: 'Dovish Repricing Slide',
+        headlineThesis: 'Dovish Yield Repricing Pressures U.S. Dollar Index',
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Distribution below session VWAP following failure to hold overhead BSL highs.',
+        invalidationContext: 'Hotter-than-expected U.S. data or 2Y yield spike above +4 bps invalidates Dollar shorts.',
+        targetObjective: 'Slide toward prior week Sell-Side Liquidity lows.',
+        psychologicalDirective: 'Follow bond-market repricing rather than fighting easing rate expectations.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: verdict.conviction,
+        timeHorizon: 'Pre-Catalyst Balance',
+        headlineThesis: 'DXY Neutral Balance Pending Macro Print',
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Consolidation inside prior day value area ahead of high-impact release.',
+        invalidationContext: 'Wait for post-news 5-minute sweep before committing to Dollar direction.',
+        targetObjective: 'Directional expansion post-catalyst.',
+        psychologicalDirective: 'Let the bond market show its hand after the first 5-minute volatility wave.'
+      };
+    }
+    return {
+      ...base,
+      direction: 'Buy',
+      conviction: verdict.conviction,
+      situationContext: `${verdict.reason}${eventNote}`
+    };
+  }
+
+  if (sym === 'BTCUSD') {
+    if (verdict.direction === 'Sell') {
+      return {
+        ...base,
+        direction: 'Sell',
+        conviction: verdict.conviction,
+        timeHorizon: 'Risk-Off Liquidity Pullback',
+        headlineThesis: `Restrictive Liquidity (${regime}) & Strong USD Pressure Bitcoin`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Rejection at upper 4H supply / BSL sweep followed by bearish displacement below session VWAP.',
+        invalidationContext: 'Reclaim of 4-hour breakdown high and softening DXY (< -0.3%) invalidates short continuation.',
+        targetObjective: 'Retracement into lower 4H SSL pools and institutional spot demand bids.',
+        psychologicalDirective: 'Respect high-beta correlation to DXY and real yields during macro tightening windows.'
+      };
+    }
+    if (verdict.direction === 'Wait') {
+      return {
+        ...base,
+        direction: 'Wait',
+        conviction: verdict.conviction,
+        timeHorizon: '4H Volatility Compression',
+        headlineThesis: `Bitcoin Equilibrium Under ${regime} Liquidity Cross-Currents`,
+        situationContext: `${verdict.reason}${eventNote}`,
+        structuralPattern: 'Multi-session tightening range awaiting macro liquidity catalyst.',
+        invalidationContext: 'Do not force leveraged entries mid-range; wait for confirmed 4H close outside compression.',
+        targetObjective: 'Range breakout toward outer 4H BSL or SSL liquidity.',
+        psychologicalDirective: 'High leverage in choppy crypto consolidation destroys edge; wait for expansion.'
+      };
+    }
+    return {
+      ...base,
+      direction: 'Buy',
+      conviction: verdict.conviction,
+      situationContext: `${verdict.reason}${eventNote}`
     };
   }
 
@@ -242,6 +484,7 @@ interface TradeIdeaGlanceCardProps {
   isSimpleMode?: boolean;
   onToggleMode?: () => void;
   liveContext?: LiveMarketContext;
+  defaultCollapsed?: boolean;
 }
 
 export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
@@ -250,11 +493,13 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
   onSwitchToPro,
   isSimpleMode = true,
   onToggleMode,
-  liveContext
+  liveContext,
+  defaultCollapsed = false
 }) => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NASDAQ');
-  const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(defaultCollapsed);
   const [isAuditorOpen, setIsAuditorOpen] = useState<boolean>(false);
+  const [isMacroAiAuditOpen, setIsMacroAiAuditOpen] = useState<boolean>(false);
   const [safeStopLoss, setSafeStopLoss] = useState<number | null>(null);
   const [showKronosFan, setShowKronosFan] = useState<boolean>(false);
   const [quotesTick, setQuotesTick] = useState<number>(0);
@@ -319,30 +564,54 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
       <div className="absolute top-0 right-0 w-64 h-64 bg-[radial-gradient(ellipse_at_top_right,rgba(124,77,255,0.08)_0%,transparent_70%)] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-48 h-48 bg-[radial-gradient(ellipse_at_bottom_left,rgba(34,197,94,0.05)_0%,transparent_70%)] pointer-events-none" />
 
-      {/* Top Header Bar: Section Identity + Mode Switcher */}
+      {/* Top Header Bar: Section Identity + Compact Summary + Collapse Toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 relative z-10">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-[#B388FF] bg-[#7C4DFF]/15 border border-[#7C4DFF]/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(!isCollapsed)}
+          aria-expanded={!isCollapsed}
+          className="text-left flex-1 min-w-0 cursor-pointer group"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider font-extrabold text-[#B388FF] inline-flex items-center gap-1">
               <Zap className="w-3 h-3 text-[#B388FF]" />
               Macro Context Edge
             </span>
-            <span className="text-[11px] font-mono text-emerald-400 font-semibold flex items-center gap-1">
+            <span className="text-white/20">·</span>
+            <span className="text-[11px] font-mono text-emerald-400 font-semibold inline-flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Live Bias
+              {liveContext?.activeRegime || 'REFLATION'}
             </span>
           </div>
-          <h2 className="text-sm sm:text-lg font-bold text-white mt-1 tracking-tight">
+          <h2 className="text-sm sm:text-base font-bold text-white mt-0.5 tracking-tight group-hover:text-[#D8B4FE] transition-colors">
             High-Conviction Directional Context & Playbook
           </h2>
-          <p className="hidden sm:block text-xs text-slate-400 font-medium">
-            Macroeconomic regime drivers, structural order-flow patterns, and behavioral safeguards — without broker CFD price discrepancies.
-          </p>
-        </div>
+          {isCollapsed ? (
+            <div className="text-[11px] font-mono text-slate-300 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
+              <strong className="text-white">{currentIdea.displayName}</strong>
+              <span className={currentIdea.direction === 'Buy' ? 'text-emerald-400 font-bold' : currentIdea.direction === 'Sell' ? 'text-rose-400 font-bold' : 'text-amber-400 font-bold'}>
+                {currentIdea.direction} ({currentIdea.conviction}%)
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                Spot{' '}
+                {currentQuote.symbol.includes('EUR') || currentQuote.symbol.includes('GBP')
+                  ? currentQuote.price.toFixed(4)
+                  : currentQuote.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-white/20 hidden md:inline">·</span>
+              <span className="text-slate-400 font-sans truncate max-w-md hidden md:inline">{currentIdea.headlineThesis}</span>
+            </div>
+          ) : (
+            <p className="hidden sm:block text-xs text-slate-400 font-medium mt-0.5">
+              Macroeconomic regime drivers, structural order-flow patterns, and behavioral safeguards.
+            </p>
+          )}
+        </button>
 
         {/* View Mode Switcher + Collapse Toggle Pill */}
-        <div className="flex items-center gap-1.5 self-start sm:self-auto">
-          {onToggleMode && (
+        <div className="flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+          {!isCollapsed && onToggleMode && (
             <div className="flex items-center gap-1 bg-black/40 border border-white/10 p-0.5 rounded-xl">
               <button
                 type="button"
@@ -372,18 +641,21 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           <button
             type="button"
             onClick={() => setIsCollapsed(!isCollapsed)}
-            className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] sm:text-xs font-medium text-slate-300 hover:text-white transition cursor-pointer flex items-center gap-1 shrink-0"
-            title={isCollapsed ? "Expand Full 4-Pillar Playbook" : "Collapse to Compact Summary"}
+            className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] sm:text-xs font-semibold text-slate-200 hover:text-white transition cursor-pointer flex items-center gap-1 shrink-0"
+            title={isCollapsed ? 'Expand Full 4-Pillar Playbook' : 'Collapse to Compact Summary'}
           >
-            <span>{isCollapsed ? "Expand" : "Collapse"}</span>
+            <span>{isCollapsed ? 'Expand Setup' : 'Collapse'}</span>
             {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
 
+      {!isCollapsed && (
+        <>
+
       {/* Live Market Condition Dynamic Pulse Bar (Compact on Mobile) */}
       <div className="bg-black/50 border border-white/10 rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs flex flex-wrap items-center justify-between gap-1.5 sm:gap-2.5 relative z-10 font-mono">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse inline-block" />
           <span className="text-emerald-400 font-bold text-[10px] sm:text-[11px]">
             MARKET CONDITIONS LIVE
@@ -392,6 +664,14 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           <span className="text-slate-300 text-[10px] sm:text-[11px]">
             Regime: <span className="text-[#B388FF] font-bold">{liveContext?.activeRegime || 'REFLATION'}</span>
           </span>
+          {liveContext?.eventTitle && (
+            <>
+              <span className="text-slate-500 text-[10px] hidden sm:inline">|</span>
+              <span className="text-slate-300 text-[10px] sm:text-[11px] truncate max-w-[220px]">
+                Event: <span className="text-white font-semibold">{liveContext.eventTitle}</span>
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 text-[10px] sm:text-[11px] text-slate-300 flex-wrap">
@@ -403,13 +683,13 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
           </span>
           <span>
             DXY:{' '}
-            <span className={`font-bold ${(liveContext?.dxyPct ?? 0.22) >= 0 ? 'text-sky-400' : 'text-amber-400'}`}>
-              {(liveContext?.dxyPct ?? 0.22) >= 0 ? `+${liveContext?.dxyPct ?? 0.22}%` : `${liveContext?.dxyPct ?? 0.22}%`}
+            <span className={`font-bold ${(liveContext?.dxyPct ?? 0.35) >= 0 ? 'text-sky-400' : 'text-amber-400'}`}>
+              {(liveContext?.dxyPct ?? 0.35) >= 0 ? `+${liveContext?.dxyPct ?? 0.35}%` : `${liveContext?.dxyPct ?? 0.35}%`}
             </span>
           </span>
           <span>
             Fed Cut Odds:{' '}
-            <span className="font-bold text-[#B388FF]">{liveContext?.fedProbCut ?? 58}%</span>
+            <span className="font-bold text-[#B388FF]">{liveContext?.fedProbCut ?? 44}%</span>
           </span>
         </div>
       </div>
@@ -709,6 +989,16 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
             <button
               type="button"
+              onClick={() => setIsMacroAiAuditOpen(true)}
+              className="px-3 py-2 rounded-xl bg-gradient-to-r from-sky-500/20 to-purple-500/20 hover:from-sky-500/30 hover:to-purple-500/30 border border-sky-500/40 text-sky-300 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm"
+              title="Run AI Institutional Thesis Audit & Macro Confluence Check"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+              <span>AI Thesis Audit</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowKronosFan((prev) => !prev)}
               className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
                 showKronosFan
@@ -739,62 +1029,86 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               onClick={onSwitchToPro}
               className="px-3 py-2 text-xs font-medium text-slate-400 hover:text-white transition cursor-pointer flex items-center gap-1 group"
             >
-              <span>Explore 19-Phase Deep Dive</span>
+              <span>Explore Full Protocol</span>
               <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
             </button>
           )}
         </div>
 
-        {/* Expandable Kronos Neural Trajectory Fan Chart */}
-        {showKronosFan && (
-          <div className="pt-3 border-t border-white/10 space-y-2 animate-fade-in">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-              <span className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Kronos Probabilistic K-Line Fan ({currentIdea.displayName})
-              </span>
-              <span className="text-[10px] font-mono text-slate-400">
-                P10–P90 Cones • Microstructure Noise • Regime Calibration
-              </span>
-            </div>
-            <KronosTrajectoryCanvas
-              asset={currentIdea.symbol}
-              currentPrice={currentQuote.price}
-              macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : currentIdea.direction === 'Sell' ? 'Bearish' : 'Neutral'}
-              regime={liveContext?.activeRegime || 'REFLATION'}
-              compact={true}
-              onSelectSafeStopLoss={(safeSl) => {
-                setSafeStopLoss(safeSl);
-              }}
-            />
+            {/* Expandable Kronos Neural Trajectory Fan Chart */}
+            {showKronosFan && (
+              <div className="pt-3 border-t border-white/10 space-y-2 animate-fade-in">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <span className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Kronos Probabilistic K-Line Fan ({currentIdea.displayName})
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    P10–P90 Cones • Microstructure Noise • Regime Calibration
+                  </span>
+                </div>
+                <KronosTrajectoryCanvas
+                  asset={currentIdea.symbol}
+                  currentPrice={currentQuote.price}
+                  macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : currentIdea.direction === 'Sell' ? 'Bearish' : 'Neutral'}
+                  regime={liveContext?.activeRegime || 'REFLATION'}
+                  compact={true}
+                  onSelectSafeStopLoss={(safeSl) => {
+                    setSafeStopLoss(safeSl);
+                  }}
+                />
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
       {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
-      {isAuditorOpen && (
-        <KronosRiskAuditor
-          asset={currentIdea.symbol}
-          direction={currentIdea.direction === 'Sell' ? 'Sell' : 'Buy'}
-          entryPrice={currentQuote.price}
-          stopLoss={
-            safeStopLoss ||
-            (currentIdea.direction === 'Sell'
-              ? Number((currentQuote.price * 1.004).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
-              : Number((currentQuote.price * 0.996).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2)))
-          }
-          takeProfit={
-            currentIdea.direction === 'Sell'
-              ? Number((currentQuote.price * 0.985).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
-              : Number((currentQuote.price * 1.015).toFixed(currentIdea.symbol.includes('EUR') ? 4 : 2))
-          }
-          timeframe="15m"
-          macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : 'Bearish'}
-          onApplySafeStop={(safeSl) => {
-            setSafeStopLoss(safeSl);
-            setIsAuditorOpen(false);
+      {isAuditorOpen && (() => {
+        const auditDigits = currentIdea.symbol.includes('EUR') || currentIdea.symbol.includes('GBP') ? 4 : 2;
+        return (
+          <KronosRiskAuditor
+            asset={currentIdea.symbol}
+            direction={currentIdea.direction === 'Sell' ? 'Sell' : 'Buy'}
+            entryPrice={currentQuote.price}
+            stopLoss={
+              safeStopLoss ||
+              (currentIdea.direction === 'Sell'
+                ? Number((currentQuote.price * 1.004).toFixed(auditDigits))
+                : Number((currentQuote.price * 0.996).toFixed(auditDigits)))
+            }
+            takeProfit={
+              currentIdea.direction === 'Sell'
+                ? Number((currentQuote.price * 0.985).toFixed(auditDigits))
+                : Number((currentQuote.price * 1.015).toFixed(auditDigits))
+            }
+            timeframe="15m"
+            macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : 'Bearish'}
+            onApplySafeStop={(safeSl) => {
+              setSafeStopLoss(safeSl);
+              setIsAuditorOpen(false);
+            }}
+            onClose={() => setIsAuditorOpen(false)}
+          />
+        );
+      })()}
+
+      {/* AI Macro Thesis Auditor Modal */}
+      {isMacroAiAuditOpen && (
+        <MacroAiTradeAuditorModal
+          isOpen={isMacroAiAuditOpen}
+          onClose={() => setIsMacroAiAuditOpen(false)}
+          tradeIdea={{
+            asset: currentIdea.displayName,
+            direction: currentIdea.direction,
+            thesis: `${currentIdea.headlineThesis} — ${currentIdea.situationContext}`,
+            catalyst: currentIdea.structuralPattern,
+            entryPrice: currentQuote.price,
+            riskReward: currentIdea.direction === 'Buy' ? '1:2.5' : '1:2.0'
           }}
-          onClose={() => setIsAuditorOpen(false)}
+          currentYield2Y={liveContext?.us2yRate ?? 4.79}
+          currentYield10Y={liveContext?.us10yRate ?? 5.27}
+          dxyPrice={liveContext?.dxyPrice ?? 102.29}
         />
       )}
     </div>

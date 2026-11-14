@@ -9,8 +9,9 @@ import {
 import { UserProfile, CheckIn, Trade, EmotionType } from '../types';
 import { getScreenshot70Trades } from './screenshotTrades';
 import { RECOMMENDED_BROKERS } from '../config/brokers';
-import { getApiUrl } from '../lib/api';
+import { apiFetch } from '../lib/api';
 import { generateLocalSyncedTrades } from '../lib/fallbacks';
+import { PWAInstallButton } from './PWAInstallBanner';
 
 
 const REAL_COMMUNITY_BROKER_SERVERS = [
@@ -814,15 +815,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               const apiKey = user?.linkedAccount?.apiKey || '';
 
                               let syncedTrades: any[] = [];
+                              let requiresBridge = false;
+                              let syncMessage = '';
+                              const isDemoUser = !user?.userId || user.userId === 'u_guest' || user.userId === 'u1';
                               try {
-                                const resRef = await fetch(getApiUrl('/api/mt-sync'), {
+                                const resRef = await apiFetch('/api/mt-sync', {
                                   method: 'POST',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
                                     accountNumber: accountNum,
                                     brokerServer: serverName,
                                     platformType: platformType,
-                                    apiKey: apiKey
+                                    apiKey: apiKey,
+                                    allowDemoFallback: isDemoUser
                                   })
                                 });
                                 
@@ -831,17 +836,30 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                   const syncRes = await resRef.json();
                                   if (syncRes.success && Array.isArray(syncRes.trades)) {
                                     syncedTrades = syncRes.trades;
+                                    requiresBridge = Boolean(syncRes.requiresBridge);
+                                    syncMessage = syncRes.message || '';
                                   }
                                 }
                               } catch {
-                                // Fall back to local simulated ledger
+                                if (isDemoUser) {
+                                  syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
+                                }
                               }
 
-                              if (syncedTrades.length === 0) {
+                              if (syncedTrades.length === 0 && isDemoUser && !requiresBridge) {
                                 syncedTrades = generateLocalSyncedTrades(accountNum, serverName);
                               }
 
                               setPerfSyncLoading(false);
+
+                              if (requiresBridge && syncedTrades.length === 0) {
+                                showNotice(syncMessage || `No uploaded history found for #${accountNum}. Run sync_script.py on your desktop MetaTrader terminal.`, 'success');
+                                setSimulationLogs(logs => [
+                                  `[${new Date().toLocaleTimeString()}] ℹ️ ${syncMessage || `No uploaded history found for #${accountNum}. Run sync_script.py in desktop MetaTrader.`}`,
+                                  ...logs
+                                ]);
+                                return;
+                              }
 
                               if (syncedTrades.length > 0) {
 
@@ -1113,7 +1131,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <input
                         type="text"
                         placeholder={
-                          activeAiAgent === 'gemini' ? 'gemini-3.1-flash-lite-preview (default)' :
+                          activeAiAgent === 'gemini' ? 'gemini-4-hydrogen (default)' :
                           activeAiAgent === 'openai' ? 'gpt-4o-mini (default)' :
                           activeAiAgent === 'claude' ? 'claude-3-5-sonnet-latest' :
                           activeAiAgent === 'openrouter' ? 'meta-llama/llama-3.1-8b-instruct' :
@@ -1367,6 +1385,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     >
                       {hapticsEnabled ? 'ENABLED' : 'DISABLED'}
                     </button>
+                  </div>
+                </div>
+
+                {/* Offline Progressive Web App Install */}
+                <div className="border-t border-border-color/60 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-[#101216]/60 border border-white/5 p-3 rounded-xl">
+                    <div className="space-y-0.5">
+                      <span className="block text-xs font-bold text-slate-200">Standalone App &amp; Offline Mode</span>
+                      <span className="block text-[9.5px] text-slate-500 font-sans">Install The Intel on desktop or mobile with cached schedules &amp; trade journal.</span>
+                    </div>
+                    <PWAInstallButton variant="card" />
                   </div>
                 </div>
 

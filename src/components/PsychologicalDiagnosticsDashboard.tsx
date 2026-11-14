@@ -18,7 +18,8 @@ import { Trade, CheckIn, UserProfile } from '../types';
 import { getScreenshot70Trades } from './screenshotTrades';
 import EmotionalEvolutionChart from './EmotionalEvolutionChart';
 import PnLPerformanceTrendsChart from './PnLPerformanceTrendsChart';
-import { getApiUrl } from '../lib/api';
+import { apiFetch } from '../lib/api';
+import { CollapsiblePanel } from './CollapsiblePanel';
 
 // Fetch details for Fear and Greed Index
 interface MarketSentimentData {
@@ -85,7 +86,7 @@ export default function PsychologicalDiagnosticsDashboard({
   const fetchMarketSentiment = async (force = false) => {
     setLoadingSentiment(true);
     try {
-      const response = await fetch(getApiUrl(`/api/market-sentiment${force ? '?force=true' : ''}`));
+      const response = await apiFetch(`/api/market-sentiment${force ? '?force=true' : ''}`);
       const json = await response.json();
       if (json && json.value !== undefined) {
         setSentiment({
@@ -197,6 +198,70 @@ export default function PsychologicalDiagnosticsDashboard({
   const finalLosses = hasNoFilteredTrades ? 0 : lossesSum;
   const finalNet = hasNoFilteredTrades ? 0 : netProfit;
   const finalWinRate = hasNoFilteredTrades ? 0 : winRate;
+
+  // Macro-Regime & Catalyst P&L Attribution parsed from trade notes
+  const macroAttribution = React.useMemo(() => {
+    const regimeKeys = ['REFLATION', 'GOLDILOCKS', 'STAGFLATION', 'DEFLATION_RECESSION', 'Unclassified'] as const;
+    const regimeBuckets: Record<string, { count: number; wins: number; netPnl: number }> = {};
+    regimeKeys.forEach((k) => {
+      regimeBuckets[k] = { count: 0, wins: 0, netPnl: 0 };
+    });
+
+    const catalystKeys = ['Inflation (CPI/PCE/PPI)', 'Labor (NFP/Claims)', 'Central Banks (FOMC/ECB)', 'Growth & PMI', 'Technical / Discretionary'] as const;
+    const catalystBuckets: Record<string, { count: number; wins: number; netPnl: number }> = {};
+    catalystKeys.forEach((k) => {
+      catalystBuckets[k] = { count: 0, wins: 0, netPnl: 0 };
+    });
+
+    filteredTrades.forEach((t) => {
+      const notes = (t.notes || '').toUpperCase();
+      const pnl = Number(t.profitLoss) || 0;
+
+      let matchedRegime = 'Unclassified';
+      if (notes.includes('REFLATION')) matchedRegime = 'REFLATION';
+      else if (notes.includes('GOLDILOCKS')) matchedRegime = 'GOLDILOCKS';
+      else if (notes.includes('STAGFLATION')) matchedRegime = 'STAGFLATION';
+      else if (notes.includes('DEFLATION') || notes.includes('RECESSION')) matchedRegime = 'DEFLATION_RECESSION';
+
+      regimeBuckets[matchedRegime].count += 1;
+      if (pnl > 0) regimeBuckets[matchedRegime].wins += 1;
+      regimeBuckets[matchedRegime].netPnl += pnl;
+
+      let matchedCatalyst = 'Technical / Discretionary';
+      if (notes.includes('CPI') || notes.includes('PCE') || notes.includes('PPI') || notes.includes('INFLATION')) {
+        matchedCatalyst = 'Inflation (CPI/PCE/PPI)';
+      } else if (notes.includes('NFP') || notes.includes('PAYROLL') || notes.includes('CLAIMS') || notes.includes('ADP') || notes.includes('JOLTS') || notes.includes('EMPLOYMENT')) {
+        matchedCatalyst = 'Labor (NFP/Claims)';
+      } else if (notes.includes('FOMC') || notes.includes('FED') || notes.includes('ECB') || notes.includes('BOE') || notes.includes('BOJ') || notes.includes('RATE')) {
+        matchedCatalyst = 'Central Banks (FOMC/ECB)';
+      } else if (notes.includes('GDP') || notes.includes('ISM') || notes.includes('PMI') || notes.includes('RETAIL')) {
+        matchedCatalyst = 'Growth & PMI';
+      }
+
+      catalystBuckets[matchedCatalyst].count += 1;
+      if (pnl > 0) catalystBuckets[matchedCatalyst].wins += 1;
+      catalystBuckets[matchedCatalyst].netPnl += pnl;
+    });
+
+    return {
+      regimes: Object.entries(regimeBuckets)
+        .filter(([, v]) => v.count > 0)
+        .map(([name, v]) => ({
+          name,
+          count: v.count,
+          winRate: v.count > 0 ? Math.round((v.wins / v.count) * 100) : 0,
+          netPnl: Number(v.netPnl.toFixed(2)),
+        })),
+      catalysts: Object.entries(catalystBuckets)
+        .filter(([, v]) => v.count > 0)
+        .map(([name, v]) => ({
+          name,
+          count: v.count,
+          winRate: v.count > 0 ? Math.round((v.wins / v.count) * 100) : 0,
+          netPnl: Number(v.netPnl.toFixed(2)),
+        })),
+    };
+  }, [filteredTrades]);
   const finalTotalCount = hasNoFilteredTrades ? 0 : totalCount;
   const finalWinCount = hasNoFilteredTrades ? 0 : winCount;
   const finalLossCount = hasNoFilteredTrades ? 0 : lossCount;
@@ -495,35 +560,26 @@ export default function PsychologicalDiagnosticsDashboard({
       </div>
 
       {/* NEW FEATURE: Real Public Fear & Greed Index Live Market Sentiment Widget */}
-      <div className="bg-card-bg border border-white/5 rounded-2xl p-4 space-y-4 relative overflow-hidden">
-        {/* Radial backing */}
-        <div className="absolute top-0 right-0 w-28 h-28 bg-[#00E676]/5 rounded-full blur-2xl pointer-events-none" />
-        
-        <div className="flex justify-between items-center pb-2.5 border-b border-white/5">
-          <div className="flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
-            <div>
-              <span className="text-[10.5px] font-mono uppercase text-slate-200 font-bold tracking-wider block">
-                Market Sentiment (Fear & Greed Index)
-              </span>
-              {lastSentimentSync && (
-                <span className="text-[9px] font-mono text-slate-400 block">
-                  Live Index • Updated {lastSentimentSync}
-                </span>
-              )}
-            </div>
-          </div>
-          <button 
-            onClick={() => fetchMarketSentiment(true)} 
+      <CollapsiblePanel
+        title="Market Sentiment (Fear & Greed Index)"
+        subtitle={lastSentimentSync ? `Live Index · Updated ${lastSentimentSync}` : 'Live Sentiment Tracker'}
+        summary={`${sentiment.value} / 100 · ${sentiment.classification} · ${currentFng.status}`}
+        defaultOpen={false}
+        icon={<TrendingUp className="w-4 h-4 text-emerald-400" />}
+        headerActions={
+          <button
+            type="button"
+            onClick={() => fetchMarketSentiment(true)}
             disabled={loadingSentiment}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-400 text-[9.5px] font-mono font-bold transition cursor-pointer active:scale-95 disabled:opacity-50"
             title="Refresh live sentiment index data"
           >
             <RefreshCw className={`w-3 h-3 ${loadingSentiment ? 'animate-spin' : ''}`} />
-            <span>{loadingSentiment ? 'Syncing...' : 'Refresh Live'}</span>
+            <span>{loadingSentiment ? 'Syncing...' : 'Refresh'}</span>
           </button>
-        </div>
-
+        }
+      >
+        <div className="space-y-4 relative overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
           
           {/* Index Value Arc Meter */}
@@ -589,7 +645,8 @@ export default function PsychologicalDiagnosticsDashboard({
           </div>
 
         </div>
-      </div>
+        </div>
+      </CollapsiblePanel>
 
       {/* Offline vs Screenshot Data Callout */}
       {hasNoTrades && (
@@ -712,6 +769,13 @@ export default function PsychologicalDiagnosticsDashboard({
       </div>
 
       {/* Strategy Effectiveness & Mindset Monitor Split Layout */}
+      <CollapsiblePanel
+        title="Strategy Effectiveness & Mindset Monitor"
+        subtitle="Win consistency thresholds & mental-state correlation"
+        summary={`${strategyRatingText} · WR: ${finalWinRate.toFixed(1)}% · R:R ${avgPlannedR.toFixed(1)}:1`}
+        defaultOpen={true}
+        icon={<Brain className="w-4 h-4 text-[#7C4DFF]" />}
+      >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
         
         {/* Strategy Effectiveness Gauge */}
@@ -814,8 +878,16 @@ export default function PsychologicalDiagnosticsDashboard({
           </p>
         </div>
       </div>
+      </CollapsiblePanel>
 
       {/* Side-by-Side splits for Win/Loss & Buy/Sell and traded assets */}
+      <CollapsiblePanel
+        title="Trades Statistics & Asset Allocation"
+        subtitle="Win/Loss, Buy/Sell split & PnL by instrument"
+        summary={`${finalWinCount}W / ${finalLossCount}L · Best: +${bestTradeVal} (${bestTradeAsset})`}
+        defaultOpen={false}
+        icon={<Activity className="w-4 h-4 text-sky-400" />}
+      >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
         
         {/* Trade stats partition */}
@@ -907,21 +979,35 @@ export default function PsychologicalDiagnosticsDashboard({
           </div>
         </div>
       </div>
+      </CollapsiblePanel>
 
-      {/* 30-Day Stacked Area Emotional State Evolution & BCI Correlation Chart */}
-      <EmotionalEvolutionChart trades={filteredTrades} checkIns={checkIns} />
-
-      {/* NEW SUB-SECTION: 30-Day Cumulative P&L and Daily Return Trends using D3 */}
-      <PnLPerformanceTrendsChart trades={filteredTrades} formatCurrencySymbol={formatCurrencySymbol} />
+      {/* 30-Day Performance & Emotional Trajectory Charts */}
+      <CollapsiblePanel
+        title="30-Day Emotional Evolution & Cumulative P&L Charts"
+        subtitle="D3 trajectory charts & daily return trends"
+        summary={`${filteredTrades.length} positions plotted · Net ${finalNet >= 0 ? '+' : ''}${formatCurrencySymbol()}${Math.round(finalNet)}`}
+        defaultOpen={false}
+        icon={<TrendingUp className="w-4 h-4 text-emerald-400" />}
+      >
+        <div className="space-y-4">
+          <EmotionalEvolutionChart trades={filteredTrades} checkIns={checkIns} />
+          <PnLPerformanceTrendsChart trades={filteredTrades} formatCurrencySymbol={formatCurrencySymbol} />
+        </div>
+      </CollapsiblePanel>
 
       {/* Cognitive distortion breakdown */}
-      <div className="bg-card-bg border border-white/5 rounded-2xl p-4 space-y-4 text-left">
-        <div className="flex justify-between items-center pb-2 border-b border-white/5">
-          <div className="flex items-center gap-2">
-            <span className="text-[10.5px] font-mono uppercase text-[#7C4DFF] font-bold tracking-wider">Cognitive Distortion Breakdown</span>
-          </div>
-          <span className="text-[8.5px] text-slate-400 font-mono font-bold uppercase">Distortion Frequency</span>
-        </div>
+      <CollapsiblePanel
+        title="Cognitive Distortion Breakdown"
+        subtitle="Distortion frequency across journaled trades"
+        summary={
+          getFilteredCognitiveBiasesStats().totalTagged === 0
+            ? '0 emotional distortions tagged yet'
+            : `${getFilteredCognitiveBiasesStats().totalTagged} tagged bias instances`
+        }
+        defaultOpen={false}
+        icon={<ShieldAlert className="w-4 h-4 text-amber-400" />}
+      >
+      <div className="space-y-4 text-left">
 
         {getFilteredCognitiveBiasesStats().totalTagged === 0 ? (
           <div className="bg-[#121214] rounded-xl p-4 border border-white/5 text-center space-y-1">
@@ -953,17 +1039,17 @@ export default function PsychologicalDiagnosticsDashboard({
           </div>
         )}
       </div>
+      </CollapsiblePanel>
 
       {/* Biometric State Correlation Diagnostics */}
-      <div className="bg-card-bg border border-white/5 rounded-2xl p-4 space-y-4 font-sans text-left">
-        <div className="flex justify-between items-center pb-2 border-b border-white/5">
-          <span className="text-[10.5px] font-mono uppercase text-sky-400 font-bold tracking-wider">Physiological Correlation Matrix</span>
-          {!getFilteredBiometricCorrelations().hasRealData ? (
-            <span className="text-[7.5px] uppercase font-mono text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 font-bold">Illustrative Guidance</span>
-          ) : (
-            <span className="text-[7.5px] uppercase font-mono text-brand-green bg-brand-green/10 px-1.5 py-0.5 rounded border border-brand-green/20 font-bold">Data-Backed Diagnostics</span>
-          )}
-        </div>
+      <CollapsiblePanel
+        title="Physiological Correlation Matrix"
+        subtitle={getFilteredBiometricCorrelations().hasRealData ? 'Data-Backed Diagnostics' : 'Illustrative Guidance'}
+        summary={`Sleep ≥7h: +${formatCurrencySymbol()}${getFilteredBiometricCorrelations().sleepStableAvg} · Low urge compliance: ${getFilteredBiometricCorrelations().lowUrgeCompliance}%`}
+        defaultOpen={false}
+        icon={<Activity className="w-4 h-4 text-sky-400" />}
+      >
+      <div className="space-y-4 font-sans text-left">
 
         <p className="text-[10.5px] text-slate-400 leading-normal font-sans text-left">
           Analyzes correlation between pre-market biological self-reports (sleep time, pre-session urge-to-trade sliders) and ultimate terminal compliance.
@@ -1018,20 +1104,18 @@ export default function PsychologicalDiagnosticsDashboard({
           )}
         </div>
       </div>
+      </CollapsiblePanel>
 
       {/* AI COACHING ADVISOR VIEW */}
-      <div id="ai-copilot-card" className="bg-card-bg border border-white/5 rounded-2xl p-4 space-y-3.5 relative overflow-hidden font-sans text-left">
-        <div className="absolute top-0 right-0 w-24 h-24 bg-violet-605/5 rounded-full blur-2xl pointer-events-none" />
-        
-        <div className="flex justify-between items-center pb-2 border-b border-white/5 font-mono">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-violet-400" />
-            <span className="text-[10.5px] font-mono uppercase text-violet-400 font-bold tracking-wider">AI Coaching Advisor</span>
-          </div>
-          <span className="text-[7.5px] uppercase font-mono text-violet-400 bg-violet-400/10 px-1.5 py-0.5 rounded border border-violet-500/20 font-bold">
-            ACTIVE
-          </span>
-        </div>
+      <div id="ai-copilot-card">
+      <CollapsiblePanel
+        title="AI Coaching Advisor"
+        subtitle="Clinical pattern feedback & sleep/compliance synthesis"
+        summary={aiAnalysisOutput ? 'Behavioral report generated' : 'Click to expand & run telemetry sweep'}
+        defaultOpen={Boolean(isAnalyzingAi || aiAnalysisOutput)}
+        icon={<Sparkles className="w-4 h-4 text-violet-400" />}
+      >
+      <div className="space-y-3.5 relative overflow-hidden font-sans text-left">
 
         <p className="text-[10.5px] text-slate-400 leading-normal text-left font-sans">
           Provides clinical pattern feedback by compiling sleep journals, pre-session mental states and linked account execution compliance logs.
@@ -1064,6 +1148,82 @@ export default function PsychologicalDiagnosticsDashboard({
           )}
         </div>
       </div>
+      </CollapsiblePanel>
+      </div>
+
+      {/* Macro-Regime & Catalyst P&L Attribution */}
+      <CollapsiblePanel
+        title="Macro-Regime & Catalyst P&L Attribution"
+        subtitle="Closed-loop performance across macro regimes & event drivers"
+        summary={
+          macroAttribution.regimes.length === 0
+            ? 'No tagged trades in active filter'
+            : `${macroAttribution.regimes.length} regimes · ${macroAttribution.catalysts.length} catalyst buckets`
+        }
+        defaultOpen={false}
+        icon={<Brain className="w-4 h-4 text-emerald-400" />}
+      >
+        {filteredTrades.length === 0 ? (
+          <div className="bg-[#121214] rounded-xl p-4 border border-white/5 text-center space-y-1">
+            <p className="text-[10.5px] text-slate-300 font-bold">No trades logged for macro attribution yet</p>
+            <p className="text-[9.5px] text-slate-500 max-w-[300px] mx-auto">
+              Log trades from the Macro Terminal, Technical Terminal, or Journal to compare P&amp;L across Reflation, Goldilocks, Stagflation, and CPI/NFP/FOMC setups.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-left">
+            {/* By Macro Regime */}
+            <div className="bg-[#121214] border border-white/5 rounded-xl p-3 space-y-2.5">
+              <span className="text-[9px] font-mono text-slate-400 uppercase tracking-wider font-bold block">
+                By Macroeconomic Regime
+              </span>
+              <div className="space-y-1.5">
+                {macroAttribution.regimes.map((row) => (
+                  <div
+                    key={row.name}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-black/40 border border-white/5 text-[10.5px] font-mono"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-white block truncate">{row.name}</span>
+                      <span className="text-[9.5px] text-slate-400 tabular-nums">
+                        {row.count} trade{row.count === 1 ? '' : 's'} · {row.winRate}% Win
+                      </span>
+                    </div>
+                    <span className={`font-bold tabular-nums shrink-0 ${row.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {row.netPnl >= 0 ? '+' : '-'}{formatCurrencySymbol()}{Math.abs(row.netPnl).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* By Economic Catalyst */}
+            <div className="bg-[#121214] border border-white/5 rounded-xl p-3 space-y-2.5">
+              <span className="text-[9px] font-mono text-slate-400 uppercase tracking-wider font-bold block">
+                By Catalyst Category
+              </span>
+              <div className="space-y-1.5">
+                {macroAttribution.catalysts.map((row) => (
+                  <div
+                    key={row.name}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-black/40 border border-white/5 text-[10.5px] font-mono"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-white block truncate">{row.name}</span>
+                      <span className="text-[9.5px] text-slate-400 tabular-nums">
+                        {row.count} trade{row.count === 1 ? '' : 's'} · {row.winRate}% Win
+                      </span>
+                    </div>
+                    <span className={`font-bold tabular-nums shrink-0 ${row.netPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {row.netPnl >= 0 ? '+' : '-'}{formatCurrencySymbol()}{Math.abs(row.netPnl).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </CollapsiblePanel>
     </div>
   );
 }

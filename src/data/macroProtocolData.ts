@@ -63,12 +63,15 @@ export interface MacroNewsEvent {
     | 'CLAIMS'
     | 'MICHIGAN'
     | 'JOLTS'
+    | 'ECB'
+    | 'BOE'
+    | 'BOJ'
     | 'CUSTOM';
   title: string;
   shortName: string;
   date: string; // YYYY-MM-DD
   releaseTime: string; // HH:mm EST/EDT
-  country: 'USD';
+  country: 'USD' | 'EUR' | 'GBP' | 'JPY';
   importance: ImportanceLevel;
   category: EventCategory;
   status: 'RELEASED' | 'UPCOMING' | 'LIVE_NOW';
@@ -1988,20 +1991,20 @@ export const INITIAL_MACRO_EVENTS: MacroNewsEvent[] = [
   {
     id: 'evt_fomc',
     code: 'FOMC',
-    title: 'FOMC Interest Rate Decision, Minutes (Oct 7) & Next Policy Meeting (Oct 28)',
-    shortName: 'FOMC Rate Decision & Minutes',
-    date: '2026-10-28',
-    releaseTime: '14:00 EDT',
+    title: 'FOMC Interest Rate Decision, SEP Dot Plot & Policy Statement (Dec 9)',
+    shortName: 'FOMC Rate Decision',
+    date: '2026-12-09',
+    releaseTime: '14:00 EST',
     country: 'USD',
     importance: 'Critical',
     category: 'Monetary Policy',
     status: 'UPCOMING',
     actual: null,
-    forecast: 4.00,
-    whisperNumber: 4.00,
+    forecast: 3.75,
+    whisperNumber: 3.75,
     previous: 4.00,
     unit: '%',
-    period: 'Oct Meeting',
+    period: 'Dec Meeting',
     sourceAgency: 'Federal Reserve',
     isLiveSynced: true,
     higherIsHawkish: true,
@@ -2011,21 +2014,21 @@ export const INITIAL_MACRO_EVENTS: MacroNewsEvent[] = [
       { label: 'Mar', actual: 3.75, forecast: 3.75 },
       { label: 'May', actual: 3.75, forecast: 3.75 },
       { label: 'Jul', actual: 3.75, forecast: 3.75 },
-      { label: 'Sep 16', actual: 4.00, forecast: 4.00 },
-      { label: 'Oct 28 (Est)', actual: 4.00, forecast: 4.00 }
+      { label: 'Oct 28', actual: 4.00, forecast: 4.00 },
+      { label: 'Dec 9 (Est)', actual: 3.75, forecast: 3.75 }
     ],
     marketPositioning: {
       skewDescription:
-        'Following the Sep 16 FOMC move to 4.00% (from 3.75% prior) and Oct 7 FOMC Minutes release, markets are weighing sticky ISM Prices Paid (77.9) against cooling Sep NFP (+29K).',
+        'Following the October hold at 4.00%, rates markets price an active live debate between a -25bp December cut and an extended hawkish pause.',
       crowdedSide: 'BALANCED',
       convictionPercent: 68,
-      fedCutProbBefore: 56,
-      fedCutProbAfter: 56
+      fedCutProbBefore: 54,
+      fedCutProbAfter: 54
     },
     components: [
       {
         id: 'fomc_sep_decision',
-        name: 'Prior FOMC Rate Decision (Sep 16 Released)',
+        name: 'Prior FOMC Rate Decision (Released)',
         actual: 4.00,
         forecast: 4.00,
         previous: 3.75,
@@ -2033,7 +2036,7 @@ export const INITIAL_MACRO_EVENTS: MacroNewsEvent[] = [
         weight: 'CRITICAL',
         higherIsHawkish: true,
         interpretationNote:
-          'Federal Reserve set target upper bound at 4.00% (3.75% - 4.00% range) at the September 16 meeting.'
+          'Federal Reserve maintained target upper bound at 4.00% (3.75% - 4.00% range).'
       },
       {
         id: 'fomc_fred_2y',
@@ -2073,12 +2076,349 @@ export const INITIAL_MACRO_EVENTS: MacroNewsEvent[] = [
       statementChanges: [
         'Added: "In considering additional adjustments to the target range, the Committee will take a patient, data-dependent approach."',
         'Retained: "Inflation remains somewhat elevated above the 2 percent longer-run objective."',
-        'FOMC Minutes (Oct 7, 14:00 EDT): Highlighted tension between elevated ISM input prices and moderating payroll growth.'
+        'Focus: Updated Summary of Economic Projections (Dot Plot) 2027 median rate path.'
       ],
-      dotPlotMedian2026: 4.00,
-      dotPlotPrior2026: 3.75,
+      dotPlotMedian2026: 3.75,
+      dotPlotPrior2026: 4.00,
       powellTone: 'BALANCED_PATIENT',
       qtStatus: 'Balance Sheet Runoff Monitored (Fed Funds Target Range: 3.75% – 4.00%)'
+    }
+  },
+  {
+    id: 'evt_gbp_cpi',
+    code: 'CPI',
+    title: 'UK Consumer Price Index (CPI YoY) — ONS Release',
+    shortName: 'UK CPI (YoY)',
+    date: '2026-11-18',
+    releaseTime: '02:00 EST',
+    country: 'GBP',
+    importance: 'Critical',
+    category: 'Inflation',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 2.3,
+    whisperNumber: 2.4,
+    previous: 2.2,
+    unit: '%',
+    period: 'Oct Print',
+    sourceAgency: 'ONS (UK)',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'STABLE',
+    historicalPrints: [
+      { label: 'Jul', actual: 2.2, forecast: 2.3 },
+      { label: 'Aug', actual: 2.2, forecast: 2.2 },
+      { label: 'Sep', actual: 2.2, forecast: 2.1 },
+      { label: 'Oct (Est)', actual: 2.3, forecast: 2.3 }
+    ],
+    marketPositioning: {
+      skewDescription: 'GBP/USD traders watching Services CPI stickiness for Bank of England Dec MPC guidance.',
+      crowdedSide: 'BALANCED',
+      convictionPercent: 64,
+      fedCutProbBefore: 48,
+      fedCutProbAfter: 48
+    },
+    components: [
+      {
+        id: 'uk_services_cpi',
+        name: 'UK Services CPI YoY',
+        actual: 4.9,
+        forecast: 4.8,
+        previous: 4.9,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Primary gauge watched by BoE MPC hawks.'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
+    }
+  },
+  {
+    id: 'evt_eur_cpi',
+    code: 'CPI',
+    title: 'Eurozone Harmonised Index of Consumer Prices (HICP YoY)',
+    shortName: 'Eurozone CPI',
+    date: '2026-11-19',
+    releaseTime: '05:00 EST',
+    country: 'EUR',
+    importance: 'High',
+    category: 'Inflation',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 2.0,
+    whisperNumber: 2.1,
+    previous: 2.0,
+    unit: '%',
+    period: 'Oct Final',
+    sourceAgency: 'Eurostat',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'COOLING',
+    historicalPrints: [
+      { label: 'Aug', actual: 2.2, forecast: 2.2 },
+      { label: 'Sep', actual: 1.9, forecast: 2.0 },
+      { label: 'Oct (Est)', actual: 2.0, forecast: 2.0 }
+    ],
+    marketPositioning: {
+      skewDescription: 'EUR/USD sensitivity concentrated on Core HICP & German wage pass-through.',
+      crowdedSide: 'BALANCED',
+      convictionPercent: 60,
+      fedCutProbBefore: 50,
+      fedCutProbAfter: 50
+    },
+    components: [
+      {
+        id: 'eur_core_hicp',
+        name: 'Eurozone Core HICP YoY',
+        actual: 2.7,
+        forecast: 2.7,
+        previous: 2.7,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Direct driver of ECB deposit facility path.'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
+    }
+  },
+  {
+    id: 'evt_jpy_cpi',
+    code: 'CPI',
+    title: 'Tokyo Core Consumer Price Index (CPI YoY)',
+    shortName: 'Tokyo Core CPI',
+    date: '2026-11-26',
+    releaseTime: '18:30 EST',
+    country: 'JPY',
+    importance: 'Critical',
+    category: 'Inflation',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 2.2,
+    whisperNumber: 2.3,
+    previous: 2.0,
+    unit: '%',
+    period: 'Nov Print',
+    sourceAgency: 'Statistics Bureau JP',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'ACCELERATING',
+    historicalPrints: [
+      { label: 'Sep', actual: 2.0, forecast: 2.0 },
+      { label: 'Oct', actual: 2.0, forecast: 1.9 },
+      { label: 'Nov (Est)', actual: 2.2, forecast: 2.2 }
+    ],
+    marketPositioning: {
+      skewDescription: 'Hot Tokyo Core CPI accelerates Bank of Japan tightening bets, triggering sharp USD/JPY downside unwinds.',
+      crowdedSide: 'BALANCED',
+      convictionPercent: 72,
+      fedCutProbBefore: 48,
+      fedCutProbAfter: 48
+    },
+    components: [
+      {
+        id: 'jpy_core_core',
+        name: 'Tokyo Ex-Fresh Food & Energy YoY',
+        actual: 2.1,
+        forecast: 2.0,
+        previous: 1.9,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Key underlying inflation metric monitored by the BoJ Policy Board.'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
+    }
+  },
+  {
+    id: 'evt_ecb_rate',
+    code: 'ECB',
+    title: 'ECB Interest Rate Decision & Lagarde Press Conference',
+    shortName: 'ECB Rate Decision',
+    date: '2026-12-17',
+    releaseTime: '08:15 EST',
+    country: 'EUR',
+    importance: 'Critical',
+    category: 'Monetary Policy',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 3.00,
+    whisperNumber: 3.00,
+    previous: 3.25,
+    unit: '%',
+    period: 'Dec Meeting',
+    sourceAgency: 'European Central Bank',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'COOLING',
+    historicalPrints: [
+      { label: 'Sep', actual: 3.50, forecast: 3.50 },
+      { label: 'Oct', actual: 3.25, forecast: 3.25 },
+      { label: 'Dec (Est)', actual: 3.00, forecast: 3.00 }
+    ],
+    marketPositioning: {
+      skewDescription: 'Deposit Facility Rate cut of 25bps widely priced; EUR/USD direction hinges on Lagarde neutral-rate tone.',
+      crowdedSide: 'DOVISH_CUTS_PRICED',
+      convictionPercent: 74,
+      fedCutProbBefore: 52,
+      fedCutProbAfter: 52
+    },
+    components: [
+      {
+        id: 'ecb_deposit_rate',
+        name: 'ECB Deposit Facility Rate',
+        actual: 3.00,
+        forecast: 3.00,
+        previous: 3.25,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Primary policy rate driving EUR/USD front-end yield differential.'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
+    }
+  },
+  {
+    id: 'evt_boe_rate',
+    code: 'BOE',
+    title: 'Bank of England (BoE) MPC Bank Rate Decision & Vote Split',
+    shortName: 'BoE Rate Decision',
+    date: '2026-12-17',
+    releaseTime: '07:00 EST',
+    country: 'GBP',
+    importance: 'Critical',
+    category: 'Monetary Policy',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 4.50,
+    whisperNumber: 4.50,
+    previous: 4.75,
+    unit: '%',
+    period: 'Dec MPC',
+    sourceAgency: 'Bank of England',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'COOLING',
+    historicalPrints: [
+      { label: 'Sep', actual: 5.00, forecast: 5.00 },
+      { label: 'Nov', actual: 4.75, forecast: 4.75 },
+      { label: 'Dec (Est)', actual: 4.50, forecast: 4.50 }
+    ],
+    marketPositioning: {
+      skewDescription: 'GBP/USD reacts sharply to the 9-member MPC vote split between gradual cuts and holding.',
+      crowdedSide: 'BALANCED',
+      convictionPercent: 66,
+      fedCutProbBefore: 50,
+      fedCutProbAfter: 50
+    },
+    components: [
+      {
+        id: 'boe_bank_rate',
+        name: 'Official Bank Rate',
+        actual: 4.50,
+        forecast: 4.50,
+        previous: 4.75,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Higher-than-expected vote for hold boosts GBP/USD.'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
+    }
+  },
+  {
+    id: 'evt_boj_rate',
+    code: 'BOJ',
+    title: 'Bank of Japan (BoJ) Monetary Policy Statement & Outlook',
+    shortName: 'BoJ Rate Decision',
+    date: '2026-12-18',
+    releaseTime: '22:00 EST',
+    country: 'JPY',
+    importance: 'Critical',
+    category: 'Monetary Policy',
+    status: 'UPCOMING',
+    actual: null,
+    forecast: 0.50,
+    whisperNumber: 0.50,
+    previous: 0.25,
+    unit: '%',
+    period: 'Dec MPM',
+    sourceAgency: 'Bank of Japan',
+    isLiveSynced: true,
+    higherIsHawkish: true,
+    threeMonthTrend: 'ACCELERATING',
+    historicalPrints: [
+      { label: 'Jul', actual: 0.25, forecast: 0.10 },
+      { label: 'Oct', actual: 0.25, forecast: 0.25 },
+      { label: 'Dec (Est)', actual: 0.50, forecast: 0.50 }
+    ],
+    marketPositioning: {
+      skewDescription: 'Any BoJ hike signal narrows US-JP rate differential rapidly, driving volatile USD/JPY carry unwinds.',
+      crowdedSide: 'HAWKISH_USD_LONG',
+      convictionPercent: 75,
+      fedCutProbBefore: 48,
+      fedCutProbAfter: 48
+    },
+    components: [
+      {
+        id: 'boj_policy_rate',
+        name: 'Uncollateralized Overnight Call Rate',
+        actual: 0.50,
+        forecast: 0.50,
+        previous: 0.25,
+        unit: '%',
+        weight: 'CRITICAL',
+        higherIsHawkish: true,
+        interpretationNote: 'Hawkish normalization strengthens JPY (bearish USD/JPY).'
+      }
+    ],
+    crossMarket: {
+      us2y: { before: 4.79, after: 4.79 },
+      us10y: { before: 5.27, after: 5.27 },
+      realYield10y: { before: 2.91, after: 2.91 },
+      dxy: { before: 102.29, after: 102.29 },
+      gold: { before: 4136.7, after: 4136.7 },
+      nasdaq: { before: 27115, after: 27115 },
+      us30: { before: 52162, after: 52162 }
     }
   }
 ];
@@ -2175,7 +2515,7 @@ export function computeEventMacroAnalysis(
     underlyingSignal = 'More Dovish';
     maxComponentDriver = 'Unemployment Rate (4.2%) + Downward Revisions (-45K) + Soft Wages (0.2%)';
     maxComponentNote =
-      'PDF Page 22 Rule: Headline NFP beat (+212K), BUT Unemployment rose, Wage Growth cooled, and prior payrolls were revised down -45K. Underlying signal is DOVISH, not hawkish!';
+      'Component Trap Rule: Headline NFP beat (+212K), BUT Unemployment rose, Wage Growth cooled, and prior payrolls were revised down -45K. Underlying signal is DOVISH, not hawkish!';
   } else if (event.code === 'ISM_MFG') {
     const pricesPaidComp = event.components.find((c) => c.id === 'ism_prices_paid');
     if (effectiveActual > 50 && pricesPaidComp && pricesPaidComp.actual < 50) {
@@ -2183,7 +2523,7 @@ export function computeEventMacroAnalysis(
       underlyingSignal = 'More Dovish';
       maxComponentDriver = 'ISM Prices Paid Collapsing (48.8) while New Orders Expand (53.2)';
       maxComponentNote =
-        'PDF Page 20 Rule: "A PMI of 51.4 with Prices Paid collapsing (48.8) produces a very different market reaction from a PMI with Prices Paid exploding." Growth ↑ + Inflation ↓ = Goldilocks!';
+        'Component Divergence Rule: "A PMI of 51.4 with Prices Paid collapsing (48.8) produces a very different market reaction from a PMI with Prices Paid exploding." Growth ↑ + Inflation ↓ = Goldilocks!';
     } else {
       underlyingSignal = isHeadlineHawkish ? 'More Hawkish' : isHeadlineDovish ? 'More Dovish' : 'Neutral';
     }
@@ -2329,21 +2669,21 @@ export function computeEventMacroAnalysis(
   // Phase 11 — Asset Transmission Biases
   const assetBiases: SnapshotAnalysisResult['assetBiases'] = {
     usd:
-      underlyingSignal === 'More Hawkish'
+      underlyingSignal === 'More Hawkish' || (underlyingSignal === 'Neutral' && impliedRegime === 'REFLATION')
         ? 'Bullish'
         : underlyingSignal === 'More Dovish'
         ? 'Bearish'
         : 'Neutral',
     gold:
-      underlyingSignal === 'More Dovish' || impliedRegime === 'STAGFLATION'
+      underlyingSignal === 'More Dovish' || impliedRegime === 'STAGFLATION' || impliedRegime === 'DEFLATION_RECESSION'
         ? 'Bullish'
-        : underlyingSignal === 'More Hawkish'
+        : underlyingSignal === 'More Hawkish' || impliedRegime === 'REFLATION'
         ? 'Bearish'
         : 'Neutral',
     nasdaq:
       underlyingSignal === 'More Dovish' && impliedRegime !== 'DEFLATION_RECESSION'
         ? 'Bullish'
-        : underlyingSignal === 'More Hawkish' || impliedRegime === 'STAGFLATION'
+        : underlyingSignal === 'More Hawkish' || impliedRegime === 'STAGFLATION' || impliedRegime === 'REFLATION'
         ? 'Bearish'
         : 'Neutral',
     us30:
@@ -2415,7 +2755,8 @@ export function computeEventMacroAnalysis(
           'Gold ↓ (Opportunity Cost ↑) & Nasdaq ↓ (Discount Rate ↑)',
           '2nd-Order Later: Tighter conditions eventually slow growth & cool future inflation'
         ]
-      : [
+      : underlyingSignal === 'More Dovish'
+      ? [
           `${event.shortName} Cooling / Dovish Components (${effectiveActual}${event.unit} vs ${event.forecast}${event.unit})`,
           'Disinflation / Soft-Landing Confidence ↑',
           'Fed Rate Cut Probability ↑',
@@ -2423,6 +2764,16 @@ export function computeEventMacroAnalysis(
           'USD (DXY) Weakens ↓ → Financial Conditions Ease',
           'Gold ↑ (Lower Real Yields) & Nasdaq / US30 ↑ (Valuation Expansion)',
           '2nd-Order Later: Easier financial conditions support future economic activity & demand'
+        ]
+      : [
+          `${event.shortName} Baseline / Consensus Path (${effectiveActual}${event.unit} vs ${event.forecast}${event.unit})`,
+          `Active Macro Regime Driver: ${MACRO_REGIMES[impliedRegime].name}`,
+          'Fed stays data-dependent pending clear headline/component deviation',
+          'Watch 2Y Treasury Yields & 10Y TIPS Real Yields for post-release breakout',
+          impliedRegime === 'REFLATION'
+            ? 'Reflation Bias: Rising DXY & sticky yields cap Gold (XAUUSD) upside'
+            : 'Balanced Cross-Market Flow: Respect HTF liquidity pools (BSL / SSL)',
+          '2nd-Order Later: Wait for 15–30m bond market confirmation before sizing up'
         ];
 
   // Phase 17 — Final Macro Score (-2 to +2 per factor; positive = Bullish Risk/Gold/Nasdaq & Dovish Yields/USD, negative = Hawkish Yields/USD & Bearish Gold/Nasdaq)

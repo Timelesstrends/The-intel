@@ -24,7 +24,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
   currentPrice: initialCurrentPrice,
   macroBias = 'Neutral',
   surpriseDelta = 0,
-  regime = 'GOLDILOCKS',
+  regime = 'REFLATION',
   compact = false,
   onSelectSafeStopLoss
 }) => {
@@ -53,14 +53,37 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
     setSelectedAsset(asset);
   }, [asset]);
 
+  const normalizeKronosSymbol = (raw: string): string => {
+    const clean = String(raw || 'XAUUSD').toUpperCase().replace(/[\s\/-]/g, '');
+    if (clean.includes('XAU') || clean.includes('GOLD')) return 'XAUUSD';
+    if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX')) return 'US100';
+    if (clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI')) return 'US30';
+    if (clean.includes('EUR')) return 'EURUSD';
+    if (clean.includes('GBP')) return 'GBPUSD';
+    if (clean.includes('JPY')) return 'USDJPY';
+    if (clean.includes('BTC')) return 'BTCUSD';
+    if (clean.includes('US02Y') || clean.includes('US2Y') || clean === '2Y') return 'US02Y';
+    if (clean.includes('US10Y') || clean === 'US10' || clean === '10Y') return 'US10Y';
+    if (clean.includes('DXY') || clean === 'USD' || clean.includes('DOLLAR')) return 'DXY';
+    return clean || 'XAUUSD';
+  };
+
+  const formatKronosPrice = (rawAsset: string, val: number, forCorridor = false): string => {
+    const norm = normalizeKronosSymbol(rawAsset);
+    if (norm === 'EURUSD' || norm === 'GBPUSD') return val.toFixed(4);
+    if (norm === 'US02Y' || norm === 'US10Y') return `${val.toFixed(3)}%`;
+    if (norm === 'USDJPY' || norm === 'DXY') return val.toFixed(2);
+    return val.toFixed(forCorridor ? 1 : 2);
+  };
+
   // Compute effective current price for selected asset using live/relayed feeds
   const effectiveCurrentPrice = useMemo(() => {
     const livePrice = getAssetBasePrice(selectedAsset);
     if (selectedAsset === asset && typeof initialCurrentPrice === 'number' && initialCurrentPrice > 0) {
-      // Guard against old 2024 stale prices passed from outdated props (e.g. Gold under 3500)
-      if (selectedAsset.toUpperCase().includes('XAU') && initialCurrentPrice < 3500) return livePrice;
-      if (selectedAsset.toUpperCase().includes('US100') && initialCurrentPrice < 22000) return livePrice;
-      if (selectedAsset.toUpperCase().includes('US30') && initialCurrentPrice < 45000) return livePrice;
+      const norm = normalizeKronosSymbol(selectedAsset);
+      if (norm === 'XAUUSD' && initialCurrentPrice < 3500) return livePrice;
+      if (norm === 'US100' && initialCurrentPrice < 22000) return livePrice;
+      if (norm === 'US30' && initialCurrentPrice < 45000) return livePrice;
       return initialCurrentPrice;
     }
     return livePrice;
@@ -192,7 +215,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
       .attr('font-size', '10px')
       .attr('font-family', 'monospace')
       .attr('font-weight', '600')
-      .text(anchorPrice.toFixed(2));
+      .text(formatKronosPrice(selectedAsset, anchorPrice));
 
     // Outer Percentile Fan: P10 to P90
     const areaOuter = d3
@@ -331,7 +354,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
         .attr('font-size', '9px')
         .attr('font-family', 'monospace')
         .attr('font-weight', '700')
-        .text(`SL ${forecast.metrics.recommendedSafeStopLoss.toFixed(selectedAsset.includes('EUR') ? 4 : 2)}`);
+        .text(`SL ${formatKronosPrice(selectedAsset, forecast.metrics.recommendedSafeStopLoss)}`);
     }
 
     // Axes
@@ -343,7 +366,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
     const yAxis = d3
       .axisLeft(yScale)
       .ticks(6)
-      .tickFormat((d) => Number(d).toFixed(selectedAsset.includes('EUR') ? 4 : 1));
+      .tickFormat((d) => formatKronosPrice(selectedAsset, Number(d), true));
 
     const gX = g
       .append('g')
@@ -439,24 +462,25 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
         {/* Controls: Asset Switcher, Timeframe & Horizon */}
         <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
           {/* Quick Asset Switcher */}
-          <div className="flex bg-slate-900 border border-slate-800 p-0.5">
+          <div className="flex bg-slate-900 border border-slate-800 p-0.5 overflow-x-auto scrollbar-none max-w-full">
             {[
               { id: 'XAUUSD', label: 'GOLD' },
               { id: 'US100', label: 'NQ' },
               { id: 'US30', label: 'DOW' },
               { id: 'EURUSD', label: 'EUR' },
+              { id: 'GBPUSD', label: 'GBP' },
+              { id: 'USDJPY', label: 'JPY' },
+              { id: 'DXY', label: 'DXY' },
               { id: 'BTCUSD', label: 'BTC' }
             ].map((a) => {
               const q = getLiveMarketQuote(a.id);
-              const isSelected =
-                selectedAsset.toUpperCase().includes(a.id.replace('USD', '')) ||
-                (a.id === 'US100' && selectedAsset.toUpperCase().includes('NAS'));
+              const isSelected = normalizeKronosSymbol(selectedAsset) === a.id;
               return (
                 <button
                   key={a.id}
                   type="button"
                   onClick={() => setSelectedAsset(a.id)}
-                  className={`px-2 py-0.5 text-[10px] font-mono font-bold transition-colors flex items-center gap-1 ${
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold transition-colors flex items-center gap-1 shrink-0 ${
                     isSelected
                       ? 'bg-indigo-900/90 text-indigo-200 border-b border-indigo-400'
                       : 'text-slate-400 hover:text-slate-200'
@@ -464,7 +488,11 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
                 >
                   <span>{a.label}</span>
                   <span className="text-[9px] font-normal opacity-80">
-                    {q.symbol.includes('EUR') ? q.price.toFixed(4) : Math.round(q.price)}
+                    {a.id === 'EURUSD' || a.id === 'GBPUSD'
+                      ? q.price.toFixed(4)
+                      : a.id === 'USDJPY' || a.id === 'DXY'
+                      ? q.price.toFixed(2)
+                      : Math.round(q.price)}
                   </span>
                 </button>
               );
@@ -543,13 +571,13 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
               <span className="text-slate-400">Median (P50):</span>
-              <span className="text-right font-bold text-slate-100">{hoveredPoint.p50.toFixed(2)}</span>
+              <span className="text-right font-bold text-slate-100">{formatKronosPrice(selectedAsset, hoveredPoint.p50)}</span>
 
               <span className="text-indigo-400">P90 Ceiling:</span>
-              <span className="text-right text-indigo-300 font-bold">{hoveredPoint.p90.toFixed(2)}</span>
+              <span className="text-right text-indigo-300 font-bold">{formatKronosPrice(selectedAsset, hoveredPoint.p90)}</span>
 
               <span className="text-indigo-400">P10 Floor:</span>
-              <span className="text-right text-indigo-300 font-bold">{hoveredPoint.p10.toFixed(2)}</span>
+              <span className="text-right text-indigo-300 font-bold">{formatKronosPrice(selectedAsset, hoveredPoint.p10)}</span>
 
               <span className="text-slate-400">Delta vs Spot:</span>
               <span
@@ -571,7 +599,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
           <div className="bg-slate-950 p-2">
             <div className="text-[10px] text-slate-400 uppercase">Median Target</div>
             <div className="text-slate-100 font-bold text-sm">
-              {forecast.metrics.medianTargetPrice.toFixed(2)}
+              {formatKronosPrice(selectedAsset, forecast.metrics.medianTargetPrice)}
             </div>
             <div className={`text-[10px] ${p50Change >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
               {p50Change >= 0 ? '+' : ''}
@@ -582,10 +610,10 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
           <div className="bg-slate-950 p-2">
             <div className="text-[10px] text-slate-400 uppercase">P10 - P90 Corridor</div>
             <div className="text-indigo-300 font-bold">
-              {forecast.metrics.p10FloorPrice.toFixed(1)} – {forecast.metrics.p90CeilingPrice.toFixed(1)}
+              {formatKronosPrice(selectedAsset, forecast.metrics.p10FloorPrice, true)} – {formatKronosPrice(selectedAsset, forecast.metrics.p90CeilingPrice, true)}
             </div>
             <div className="text-[10px] text-slate-400">
-              Width: {(forecast.metrics.p90CeilingPrice - forecast.metrics.p10FloorPrice).toFixed(1)}
+              Width: {formatKronosPrice(selectedAsset, forecast.metrics.p90CeilingPrice - forecast.metrics.p10FloorPrice, true)}
             </div>
           </div>
 
@@ -616,7 +644,7 @@ export const KronosTrajectoryCanvas: React.FC<KronosTrajectoryCanvasProps> = ({
           <div className="bg-slate-950 p-2">
             <div className="text-[10px] text-slate-400 uppercase">Safe SL Placement</div>
             <div className="text-amber-300 font-bold">
-              {forecast.metrics.recommendedSafeStopLoss.toFixed(2)}
+              {formatKronosPrice(selectedAsset, forecast.metrics.recommendedSafeStopLoss)}
             </div>
             {onSelectSafeStopLoss && (
               <button

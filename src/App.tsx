@@ -1,10 +1,20 @@
-import React, { useState, useEffect } from 'react';
-import InteractiveApp from './components/InteractiveApp';
-import { MacroNewsEventDashboard } from './components/MacroNewsEventDashboard';
-import { TechnicalTerminalDashboard } from './components/TechnicalTerminalDashboard';
+import React, { useState, useEffect, Suspense } from 'react';
 import { Trade, UserProfile } from './types';
-import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw, Volume2, VolumeX, Search, BookOpen, Sliders, Sparkles, BarChart3, Sun, Moon } from 'lucide-react';
+import { Activity, Shield, Calendar, CheckCircle2, Lock, User, LogOut, RefreshCw, Volume2, VolumeX, Search, BookOpen, Sliders, BarChart3, Sun, Moon } from 'lucide-react';
 import { DisplaySettingsModal, DisplayPreferences } from './components/DisplaySettingsModal';
+import {
+  saveLoggedTradeEverywhere,
+  syncLockStateEverywhere
+} from './lib/cloudSyncService';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
+
+const InteractiveApp = React.lazy(() => import('./components/InteractiveApp'));
+const MacroNewsEventDashboard = React.lazy(() =>
+  import('./components/MacroNewsEventDashboard').then((m) => ({ default: m.MacroNewsEventDashboard }))
+);
+const TechnicalTerminalDashboard = React.lazy(() =>
+  import('./components/TechnicalTerminalDashboard').then((m) => ({ default: m.TechnicalTerminalDashboard }))
+);
 
 export default function App() {
   const [lossCounterIntervention, setLossCounterIntervention] = useState<Trade | null>(null);
@@ -102,36 +112,14 @@ export default function App() {
     }, 650);
   };
 
-  const handleLogMacroTrade = (payload: {
+  const handleLogMacroTrade = async (payload: {
     asset: string;
     direction: 'Buy' | 'Sell';
     notes: string;
     riskReward: string;
   }) => {
     try {
-      const currentUid = activeProfile?.userId || 'u_personal';
-      const storageKey =
-        currentUid !== 'u_guest' && currentUid !== 'u1'
-          ? `trademind_trades_${currentUid}`
-          : 'trademind_trades';
-      const existingRaw = localStorage.getItem(storageKey);
-      const existingTrades: Trade[] = existingRaw ? JSON.parse(existingRaw) : [];
-      const newTrade: Trade = {
-        tradeId: `macro_${Date.now()}`,
-        userId: currentUid,
-        asset: payload.asset,
-        direction: payload.direction,
-        profitLoss: 0,
-        riskReward: payload.riskReward,
-        emotionBefore: 'Calm',
-        emotionAfter: 'Confident',
-        ruleFollowed: true,
-        notes: payload.notes,
-        createdAt: new Date().toISOString()
-      };
-      const updated = [newTrade, ...existingTrades];
-      localStorage.setItem(storageKey, JSON.stringify(updated));
-      localStorage.setItem('trademind_trades', JSON.stringify(updated));
+      await saveLoggedTradeEverywhere(payload, activeProfile);
       setToastNotification(
         `Logged ${payload.direction} ${payload.asset} (${payload.riskReward}) setup to ${
           activeProfile?.name || 'Personal'
@@ -146,6 +134,12 @@ export default function App() {
   const handleTriggerTerminalLock = (minutes: number, reason: string) => {
     setMacroLockNotice(`${reason} (${minutes}m Volatility Lock Active)`);
     setTimeout(() => setMacroLockNotice(null), 8000);
+    void syncLockStateEverywhere(
+      activeProfile?.userId || 'u_guest',
+      true,
+      minutes,
+      reason
+    );
   };
 
   const isGuestProfile = !activeProfile || activeProfile.userId === 'u_guest' || activeProfile.userId === 'u1';
@@ -464,6 +458,8 @@ export default function App() {
               </button>
             )}
 
+            <PWAInstallButton variant="compact" />
+
             <button
               type="button"
               onClick={handleGlobalRefreshAll}
@@ -527,31 +523,42 @@ export default function App() {
 
       {/* Main viewport */}
       <main id="app-main-viewport" className="flex-grow flex flex-col z-10 w-full relative">
-        {workspaceMode === 'macro_terminal' ? (
-          <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 py-3.5 sm:py-5">
-            <MacroNewsEventDashboard
-              onLogMacroTrade={handleLogMacroTrade}
-              onTriggerTerminalLock={handleTriggerTerminalLock}
-              displayPreferences={displayPreferences}
-              onUpdateDisplayPreferences={handleUpdateDisplayPreferences}
+        <Suspense
+          fallback={
+            <div className="flex-grow flex items-center justify-center min-h-[60vh]">
+              <div className="flex flex-col items-center gap-3 text-slate-400">
+                <div className="w-7 h-7 rounded-full border-2 border-[#7C4DFF]/30 border-t-[#7C4DFF] animate-spin" />
+                <span className="text-xs font-mono tracking-wider uppercase">Loading Workspace...</span>
+              </div>
+            </div>
+          }
+        >
+          {workspaceMode === 'macro_terminal' ? (
+            <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-6 py-3.5 sm:py-5">
+              <MacroNewsEventDashboard
+                onLogMacroTrade={handleLogMacroTrade}
+                onTriggerTerminalLock={handleTriggerTerminalLock}
+                displayPreferences={displayPreferences}
+                onUpdateDisplayPreferences={handleUpdateDisplayPreferences}
+              />
+            </div>
+          ) : workspaceMode === 'technical_terminal' ? (
+            <TechnicalTerminalDashboard
+              onLogTrade={handleLogMacroTrade}
+              onSwitchWorkspace={(mode) => setWorkspaceMode(mode)}
+              theme={displayPreferences.theme}
             />
-          </div>
-        ) : workspaceMode === 'technical_terminal' ? (
-          <TechnicalTerminalDashboard
-            onLogTrade={handleLogMacroTrade}
-            onSwitchWorkspace={(mode) => setWorkspaceMode(mode)}
-            theme={displayPreferences.theme}
-          />
-        ) : (
-          <InteractiveApp
-            key={activeProfile?.userId || 'logged_out'}
-            onLossTriggered={handleLossTriggered}
-            overrideActiveIntervention={lossCounterIntervention}
-            onClearIntervention={handleClearIntervention}
-            focusMode={displayPreferences.isFocusMode}
-            hideDevLogs={displayPreferences.hideDevLogs}
-          />
-        )}
+          ) : (
+            <InteractiveApp
+              key={activeProfile?.userId || 'logged_out'}
+              onLossTriggered={handleLossTriggered}
+              overrideActiveIntervention={lossCounterIntervention}
+              onClearIntervention={handleClearIntervention}
+              focusMode={displayPreferences.isFocusMode}
+              hideDevLogs={displayPreferences.hideDevLogs}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Declutter & Visual Density Settings Modal */}
@@ -562,6 +569,9 @@ export default function App() {
         onUpdatePreferences={handleUpdateDisplayPreferences}
         onResetToDefaults={handleResetDisplayDefaults}
       />
+
+      {/* Offline Network Status Indicator */}
+      <OfflineIndicator />
     </div>
   );
 }

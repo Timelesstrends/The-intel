@@ -2,6 +2,7 @@
  * Kronos Financial Foundation Model Service & Quantitative Monte Carlo Engine
  */
 import { getLiveAssetPrice } from './marketPriceService';
+import { apiFetch } from './api';
 
 export interface KronosForecastPoint {
   step: number;
@@ -136,7 +137,7 @@ export async function fetchKronosTrajectoryForecast(params: {
   const currentPrice = params.currentPrice || getAssetBasePrice(params.asset);
 
   try {
-    const res = await fetch('/api/kronos-forecast', {
+    const res = await apiFetch('/api/kronos-forecast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -190,7 +191,7 @@ export async function auditTradeRiskWithKronos(params: {
   const config = getKronosBridgeConfig();
 
   try {
-    const res = await fetch('/api/kronos-audit-risk', {
+    const res = await apiFetch('/api/kronos-audit-risk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -240,19 +241,28 @@ export function generateClientQuantMonteCarloForecast(params: {
   let annualizedVol = 0.16; // default 16% (Gold / Equities)
   let pipUnit = 0.01;
 
-  const clean = asset.toUpperCase();
-  if (clean.includes('XAU') || clean.includes('GOLD')) {
+  const clean = asset.toUpperCase().replace(/[\s\/-]/g, '');
+  if (clean.includes('US02Y') || clean.includes('US2Y') || clean === '2Y' || clean.includes('US10Y') || clean === 'US10' || clean === '10Y') {
+    annualizedVol = 0.14;
+    pipUnit = 0.01;
+  } else if (clean.includes('XAU') || clean.includes('GOLD')) {
     annualizedVol = 0.18;
     pipUnit = 0.1;
-  } else if (clean.includes('US100') || clean.includes('NAS')) {
+  } else if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX')) {
     annualizedVol = 0.22;
     pipUnit = 1.0;
-  } else if (clean.includes('US30') || clean.includes('DOW')) {
+  } else if (clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI')) {
     annualizedVol = 0.15;
     pipUnit = 1.0;
   } else if (clean.includes('EUR') || clean.includes('GBP')) {
     annualizedVol = 0.08;
     pipUnit = 0.0001;
+  } else if (clean.includes('JPY')) {
+    annualizedVol = 0.10;
+    pipUnit = 0.01;
+  } else if (clean.includes('DXY') || clean.includes('DOLLAR')) {
+    annualizedVol = 0.07;
+    pipUnit = 0.01;
   } else if (clean.includes('BTC')) {
     annualizedVol = 0.52;
     pipUnit = 1.0;
@@ -442,18 +452,37 @@ function generateClientRiskAudit(params: {
   const { asset, direction, entryPrice, stopLoss, takeProfit } = params;
   const isBuy = direction === 'Buy';
 
+  const clean = asset.toUpperCase().replace(/[\s\/-]/g, '');
+  const isYield = clean.includes('US02Y') || clean.includes('US2Y') || clean === '2Y' || clean.includes('US10Y') || clean === 'US10' || clean === '10Y';
+  const isEurOrGbp = clean.includes('EUR') || clean.includes('GBP');
+  const isJpy = clean.includes('JPY');
+
   let pipUnit = 0.01;
-  const clean = asset.toUpperCase();
   if (clean.includes('XAU') || clean.includes('GOLD')) pipUnit = 0.1;
-  else if (clean.includes('US100') || clean.includes('NAS')) pipUnit = 1.0;
-  else if (clean.includes('EUR') || clean.includes('GBP')) pipUnit = 0.0001;
+  else if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX') || clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI') || clean.includes('BTC')) pipUnit = 1.0;
+  else if (isEurOrGbp) pipUnit = 0.0001;
+  else if (isJpy || clean.includes('DXY') || isYield) pipUnit = 0.01;
 
   const slDistance = Math.abs(entryPrice - stopLoss);
   const tpDistance = Math.abs(takeProfit - entryPrice);
   const currentPrice = entryPrice;
 
   // Typical 15-minute expected noise band (ATR-grounded)
-  const noiseRate = clean.includes('XAU') ? 0.004 : clean.includes('US100') ? 0.005 : 0.0025;
+  const noiseRate = clean.includes('BTC')
+    ? 0.012
+    : isYield
+    ? 0.008
+    : clean.includes('XAU') || clean.includes('GOLD')
+    ? 0.004
+    : clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX')
+    ? 0.005
+    : clean.includes('US30') || clean.includes('DOW')
+    ? 0.0035
+    : isJpy
+    ? 0.003
+    : clean.includes('DXY')
+    ? 0.002
+    : 0.0025;
   const noiseBufferPrice = currentPrice * noiseRate;
   const noiseBufferPips = Number((noiseBufferPrice / pipUnit).toFixed(1));
 
@@ -468,9 +497,10 @@ function generateClientRiskAudit(params: {
     : Math.max(18, Math.round(35 - (slDistance / noiseBufferPrice) * 10));
 
   const safeBuffer = noiseBufferPrice * 1.35;
+  const digits = isEurOrGbp ? 5 : isJpy || isYield ? 3 : 2;
   const recommendedSafeStopLoss = isBuy
-    ? Number((entryPrice - safeBuffer).toFixed(clean.includes('EUR') ? 5 : 2))
-    : Number((entryPrice + safeBuffer).toFixed(clean.includes('EUR') ? 5 : 2));
+    ? Number((entryPrice - safeBuffer).toFixed(digits))
+    : Number((entryPrice + safeBuffer).toFixed(digits));
 
   const suggestedTpDistancePips = Number(((safeBuffer * 2.2) / pipUnit).toFixed(1));
   const rawRR = slDistance > 0 ? tpDistance / slDistance : 1;
@@ -504,8 +534,8 @@ function generateClientRiskAudit(params: {
     timeframe: params.timeframe || '15m',
     isStopInsideNoise,
     noiseBand: {
-      upper: Number(noiseUpper.toFixed(2)),
-      lower: Number(noiseLower.toFixed(2)),
+      upper: Number(noiseUpper.toFixed(digits)),
+      lower: Number(noiseLower.toFixed(digits)),
       bufferPips: noiseBufferPips
     },
     sweepRiskPercent,

@@ -38,7 +38,25 @@ import {
 } from '../lib/marketPriceService';
 import { auditTradeRiskWithKronos, KronosRiskAuditResult } from '../lib/kronosService';
 import { TradingViewWidget } from './TradingViewWidget';
-import { analyzeDailyMarketStructure } from '../lib/dailyMarketStructure';
+import {
+  analyzeDailyMarketStructure,
+  computeStructureFromBars,
+  DailyMarketStructure,
+  DailyCandleBar
+} from '../lib/dailyMarketStructure';
+import { apiFetch } from '../lib/api';
+import {
+  resolvePlanLinkedRiskSettings,
+  saveUserMacroState,
+  TRADES_UPDATED_EVENT,
+  PLAN_UPDATED_EVENT
+} from '../lib/cloudSyncService';
+import {
+  getSharedMacroState,
+  subscribeToSharedMacroState,
+  resolveUnifiedAssetDirection,
+  SharedMacroState
+} from '../lib/macroBiasStore';
 
 export type TechnicalTab = 'chart' | 'kronos' | 'liquidity' | 'auditor' | 'sizer' | 'tape';
 
@@ -64,6 +82,108 @@ interface CandleBar {
   vwap?: number;
 }
 
+function getAssetSpec(asset: string, spotPrice = 100) {
+  const clean = String(asset || 'XAUUSD').toUpperCase().replace(/[\s\/-]/g, '');
+  if (clean.includes('US02Y') || clean.includes('US2Y') || clean === '2Y' || clean.includes('US10Y') || clean === 'US10' || clean === '10Y') {
+    return {
+      isYield: true,
+      decimals: 3,
+      pipUnit: 0.01,
+      dollarPerPipPerLot: 10,
+      defaultSlDist: 0.08,
+      intradayVolPct: 0.005,
+      kronosConeVolRate: 0.003
+    };
+  }
+  if (clean.includes('EUR') || clean.includes('GBP')) {
+    return {
+      isYield: false,
+      decimals: 4,
+      pipUnit: 0.0001,
+      dollarPerPipPerLot: 10,
+      defaultSlDist: 0.0035,
+      intradayVolPct: 0.001,
+      kronosConeVolRate: 0.001
+    };
+  }
+  if (clean.includes('JPY')) {
+    const safeSpot = spotPrice > 20 ? spotPrice : 158.38;
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 0.01,
+      dollarPerPipPerLot: Number((1000 / safeSpot).toFixed(2)),
+      defaultSlDist: 0.65,
+      intradayVolPct: 0.002,
+      kronosConeVolRate: 0.0014
+    };
+  }
+  if (clean.includes('DXY') || clean === 'USD' || clean.includes('DOLLAR')) {
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 0.01,
+      dollarPerPipPerLot: 10,
+      defaultSlDist: 0.45,
+      intradayVolPct: 0.0012,
+      kronosConeVolRate: 0.001
+    };
+  }
+  if (clean.includes('XAU') || clean.includes('GOLD')) {
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 0.1,
+      dollarPerPipPerLot: 10,
+      defaultSlDist: 16.5,
+      intradayVolPct: 0.002,
+      kronosConeVolRate: 0.0018
+    };
+  }
+  if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX')) {
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 1.0,
+      dollarPerPipPerLot: 20,
+      defaultSlDist: 120,
+      intradayVolPct: 0.003,
+      kronosConeVolRate: 0.0022
+    };
+  }
+  if (clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI')) {
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 1.0,
+      dollarPerPipPerLot: 5,
+      defaultSlDist: 180,
+      intradayVolPct: 0.0022,
+      kronosConeVolRate: 0.0016
+    };
+  }
+  if (clean.includes('BTC')) {
+    return {
+      isYield: false,
+      decimals: 2,
+      pipUnit: 1.0,
+      dollarPerPipPerLot: 1,
+      defaultSlDist: 950,
+      intradayVolPct: 0.006,
+      kronosConeVolRate: 0.012
+    };
+  }
+  return {
+    isYield: false,
+    decimals: 2,
+    pipUnit: 1.0,
+    dollarPerPipPerLot: 10,
+    defaultSlDist: Math.max(1, spotPrice * 0.004),
+    intradayVolPct: 0.002,
+    kronosConeVolRate: 0.0015
+  };
+}
+
 export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProps> = ({
   onLogTrade,
   onSwitchWorkspace,
@@ -87,13 +207,46 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   const [showNoiseBands, setShowNoiseBands] = useState<boolean>(true);
   const [showKronosCone, setShowKronosCone] = useState<boolean>(true);
 
-  // Position Sizer State
-  const [accountSize, setAccountSize] = useState<number>(50000);
-  const [riskPercent, setRiskPercent] = useState<number>(1.0);
+  // Position Sizer State (linked dynamically to Trading Plan & realized journal equity)
+  const initialPlanRisk = useMemo(() => resolvePlanLinkedRiskSettings(), []);
+  const [accountSize, setAccountSize] = useState<number>(initialPlanRisk.accountSize);
+  const [riskPercent, setRiskPercent] = useState<number>(initialPlanRisk.riskPercent);
+  const [riskSourceLabel, setRiskSourceLabel] = useState<string>(initialPlanRisk.sourceLabel);
+  const [maxDailyLossDollars, setMaxDailyLossDollars] = useState<number>(initialPlanRisk.maxDailyLossDollars);
   const [customStopDistance, setCustomStopDistance] = useState<number>(0);
 
+  // Real Historical OHLCV State (hydrated via /api/historical-ohlcv)
+  const [realOhlcvBars, setRealOhlcvBars] = useState<DailyCandleBar[] | null>(null);
+  const [ohlcvSourceLabel, setOhlcvSourceLabel] = useState<string>('Baseline Structure');
+  const [ohlcvRefreshKey, setOhlcvRefreshKey] = useState<number>(0);
+
+  // Shared Macro Bias reactivity (Synchronizes Radar/Events -> Charts/Kronos)
+  const [sharedMacro, setSharedMacro] = useState<SharedMacroState>(() => getSharedMacroState());
+  const [isManualDirectionOverride, setIsManualDirectionOverride] = useState<boolean>(false);
+
+  const macroVerdict = useMemo(() => {
+    return resolveUnifiedAssetDirection(selectedAsset, {
+      activeRegime: sharedMacro.activeRegime,
+      realYieldBps: sharedMacro.realYieldBps,
+      us2yChangeBps: sharedMacro.us2yChangeBps,
+      dxyPct: quotes['DXY']?.changePct ?? sharedMacro.dxyPct,
+      goldPct: quotes['XAUUSD']?.changePct ?? sharedMacro.goldPct,
+      nasdaqPct: quotes['US100']?.changePct ?? sharedMacro.nasdaqPct,
+      us30Pct: quotes['US30']?.changePct ?? sharedMacro.us30Pct,
+      btcPct: quotes['BTCUSD']?.changePct ?? sharedMacro.btcPct,
+      eventGoldBias: sharedMacro.assetBiases?.gold,
+      eventUsdBias: sharedMacro.assetBiases?.usd,
+      eventNasdaqBias: sharedMacro.assetBiases?.nasdaq,
+      eventUs30Bias: sharedMacro.assetBiases?.us30,
+      eventTitle: sharedMacro.selectedEventTitle
+    });
+  }, [selectedAsset, sharedMacro, quotes]);
+
   // Pre-Trade Stop Loss Auditor State
-  const [tradeDirection, setTradeDirection] = useState<'Buy' | 'Sell'>('Buy');
+  const [tradeDirection, setTradeDirection] = useState<'Buy' | 'Sell'>(() => {
+    const initial = resolveUnifiedAssetDirection('XAUUSD', getSharedMacroState());
+    return initial.direction === 'Buy' ? 'Buy' : 'Sell';
+  });
   const [auditEntry, setAuditEntry] = useState<number>(0);
   const [auditSl, setAuditSl] = useState<number>(0);
   const [auditTp, setAuditTp] = useState<number>(0);
@@ -113,6 +266,35 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     });
   }, []);
 
+  // Subscribe to shared macro state updates
+  useEffect(() => {
+    return subscribeToSharedMacroState((updated) => {
+      setSharedMacro(updated);
+    });
+  }, []);
+
+  // Sync Position Sizer whenever Trading Plan rules or logged trades update
+  useEffect(() => {
+    const syncPlanRisk = () => {
+      const next = resolvePlanLinkedRiskSettings();
+      setAccountSize(next.accountSize);
+      setRiskPercent(next.riskPercent);
+      setRiskSourceLabel(next.sourceLabel);
+      setMaxDailyLossDollars(next.maxDailyLossDollars);
+    };
+    window.addEventListener(TRADES_UPDATED_EVENT, syncPlanRisk);
+    window.addEventListener(PLAN_UPDATED_EVENT, syncPlanRisk);
+    return () => {
+      window.removeEventListener(TRADES_UPDATED_EVENT, syncPlanRisk);
+      window.removeEventListener(PLAN_UPDATED_EVENT, syncPlanRisk);
+    };
+  }, []);
+
+  // Reset manual override whenever the user switches instruments
+  useEffect(() => {
+    setIsManualDirectionOverride(false);
+  }, [selectedAsset]);
+
   const currentQuote: MarketQuote = useMemo(() => {
     return quotes[selectedAsset] || getLiveMarketQuote(selectedAsset);
   }, [quotes, selectedAsset]);
@@ -121,10 +303,14 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   useEffect(() => {
     const spot = currentQuote.price;
     setAuditEntry(spot);
-    const slDist = selectedAsset.includes('EUR') ? 0.0035 : selectedAsset.includes('XAU') ? 16.5 : selectedAsset.includes('US100') ? 120 : 180;
+    const spec = getAssetSpec(selectedAsset, spot);
     const isBuy = tradeDirection === 'Buy';
-    const initialSl = isBuy ? Number((spot - slDist).toFixed(selectedAsset.includes('EUR') ? 4 : 2)) : Number((spot + slDist).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
-    const initialTp = isBuy ? Number((spot + slDist * 2.5).toFixed(selectedAsset.includes('EUR') ? 4 : 2)) : Number((spot - slDist * 2.5).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
+    const initialSl = isBuy
+      ? Number((spot - spec.defaultSlDist).toFixed(spec.decimals))
+      : Number((spot + spec.defaultSlDist).toFixed(spec.decimals));
+    const initialTp = isBuy
+      ? Number((spot + spec.defaultSlDist * 2.5).toFixed(spec.decimals))
+      : Number((spot - spec.defaultSlDist * 2.5).toFixed(spec.decimals));
     setAuditSl(initialSl);
     setAuditTp(initialTp);
   }, [selectedAsset, currentQuote.price, tradeDirection]);
@@ -176,19 +362,67 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     };
   }, [chartEngine]);
 
-  // Authentic Daily Market Structure anchored directly to real spot price & TradingView daily structure
-  const dailyMarketStructure = useMemo(() => {
-    return analyzeDailyMarketStructure(selectedAsset, currentQuote.price);
-  }, [selectedAsset, currentQuote.price]);
+  // Fetch real historical OHLCV bars from /api/historical-ohlcv on asset/timeframe change
+  useEffect(() => {
+    let active = true;
+    const loadOhlcv = async () => {
+      try {
+        const res = await apiFetch(
+          `/api/historical-ohlcv?asset=${encodeURIComponent(selectedAsset)}&timeframe=${encodeURIComponent(timeframe)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active) return;
+        if (data?.success && Array.isArray(data.bars) && data.bars.length >= 10) {
+          setRealOhlcvBars(data.bars);
+          setOhlcvSourceLabel(data.source || `Yahoo Finance (${selectedAsset})`);
+        } else {
+          setRealOhlcvBars(null);
+          setOhlcvSourceLabel('Baseline Structure');
+        }
+      } catch {
+        if (active) {
+          setRealOhlcvBars(null);
+          setOhlcvSourceLabel('Baseline Structure');
+        }
+      }
+    };
+    loadOhlcv();
 
-  // Use authentic daily candles for the Kronos overlay to mirror TradingView daily market structure
+    const onGlobalRefresh = () => {
+      setOhlcvRefreshKey((k) => k + 1);
+    };
+    window.addEventListener('the-intel-refresh-all', onGlobalRefresh);
+    return () => {
+      active = false;
+      window.removeEventListener('the-intel-refresh-all', onGlobalRefresh);
+    };
+  }, [selectedAsset, timeframe, ohlcvRefreshKey]);
+
+  // Dynamic state variable for the Kronos overlay data feed matching the selected asset pair
+  const [kronosChartFeed, setKronosChartFeed] = useState<DailyMarketStructure>(() => {
+    return analyzeDailyMarketStructure(selectedAsset, currentQuote.price);
+  });
+
+  // Explicitly update kronosChartFeed state from real OHLCV when available, else deterministic baseline
+  useEffect(() => {
+    if (realOhlcvBars && realOhlcvBars.length >= 10) {
+      setKronosChartFeed(computeStructureFromBars(selectedAsset, realOhlcvBars, currentQuote.price));
+    } else {
+      setKronosChartFeed(analyzeDailyMarketStructure(selectedAsset, currentQuote.price));
+    }
+  }, [selectedAsset, currentQuote.price, realOhlcvBars]);
+
+  // Historical candles series (real Yahoo Finance OHLCV across 5m/15m/1h/4h/1D when available)
   const candleSeries = useMemo<CandleBar[]>(() => {
-    // When on Kronos overlay or Daily timeframe, strictly use authentic daily candles matching TradingView
+    if (realOhlcvBars && realOhlcvBars.length >= 10) {
+      return kronosChartFeed.bars;
+    }
     if (chartEngine === 'kronos_d3' || timeframe === '1D') {
-      return dailyMarketStructure.bars;
+      return kronosChartFeed.bars;
     }
 
-    // Intraday historical bars
+    // Intraday historical bars fallback
     const spot = currentQuote.price;
     const count = 36;
     const bars: CandleBar[] = [];
@@ -196,8 +430,11 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     const barIntervalMs =
       timeframe === '5m' ? 5 * 60000 : timeframe === '15m' ? 15 * 60000 : timeframe === '1h' ? 60 * 60000 : 240 * 60000;
 
-    const volPct = selectedAsset.includes('XAU') ? 0.002 : selectedAsset.includes('US100') ? 0.003 : 0.001;
-    let p = spot * 0.994;
+    const spec = getAssetSpec(selectedAsset, spot);
+    const decimals = spec.decimals;
+    const volPct = spec.intradayVolPct;
+
+    let p = spot * (1 - volPct * 2);
     let cumulativeVolPrice = 0;
     let cumulativeVol = 0;
 
@@ -206,15 +443,15 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       const timeStr = barTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const changePct = (Math.sin(i * 0.5) * 0.3 + (i % 3 === 0 ? 0.2 : -0.15)) * volPct;
       const open = p;
-      const close = i === 0 ? spot : Number((open * (1 + changePct)).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
-      const high = Number((Math.max(open, close) + spot * volPct * 0.5).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
-      const low = Number((Math.min(open, close) - spot * volPct * 0.5).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
+      const close = i === 0 ? spot : Number((open * (1 + changePct)).toFixed(decimals));
+      const high = Number((Math.max(open, close) + spot * volPct * 0.5).toFixed(decimals));
+      const low = Number((Math.min(open, close) - spot * volPct * 0.5).toFixed(decimals));
       const volume = Math.floor(1800 + ((i * 389) % 2500));
 
       const typicalPrice = (high + low + close) / 3;
       cumulativeVolPrice += typicalPrice * volume;
       cumulativeVol += volume;
-      const vwap = Number((cumulativeVolPrice / cumulativeVol).toFixed(selectedAsset.includes('EUR') ? 4 : 2));
+      const vwap = Number((cumulativeVolPrice / cumulativeVol).toFixed(decimals));
 
       bars.push({
         time: timeStr,
@@ -229,33 +466,36 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       p = close;
     }
     return bars;
-  }, [currentQuote.price, selectedAsset, timeframe, chartEngine, dailyMarketStructure]);
+  }, [currentQuote.price, selectedAsset, timeframe, chartEngine, kronosChartFeed, realOhlcvBars]);
 
-  // Derived Liquidity and Order-Flow metrics
+  // Derived Liquidity and Order-Flow metrics from the dynamic kronosChartFeed state
   const liquidityMetrics = useMemo(() => {
     const spot = currentQuote.price;
+    const spec = getAssetSpec(selectedAsset, spot);
+    const decimals = spec.decimals;
+    const pipUnit = spec.pipUnit;
+
     const highs = candleSeries.map((c) => c.high);
     const lows = candleSeries.map((c) => c.low);
-    const sessionHigh = highs.length > 0 ? Math.max(...highs) : dailyMarketStructure.sessionHigh;
-    const sessionLow = lows.length > 0 ? Math.min(...lows) : dailyMarketStructure.sessionLow;
-    const currentVwap = candleSeries[candleSeries.length - 1]?.vwap || dailyMarketStructure.currentVwap;
+    const sessionHigh = highs.length > 0 ? Math.max(...highs) : kronosChartFeed.sessionHigh;
+    const sessionLow = lows.length > 0 ? Math.min(...lows) : kronosChartFeed.sessionLow;
+    const currentVwap = candleSeries[candleSeries.length - 1]?.vwap || kronosChartFeed.currentVwap;
 
-    const pipUnit = selectedAsset.includes('EUR') ? 0.0001 : selectedAsset.includes('XAU') ? 0.1 : 1.0;
     const bslDistancePips = Number(((sessionHigh - spot) / pipUnit).toFixed(1));
     const sslDistancePips = Number(((spot - sessionLow) / pipUnit).toFixed(1));
 
-    // Daily Fair Value Gaps
-    const bullishFvg = dailyMarketStructure.bullishFvg || {
-      top: Number((spot * 0.995).toFixed(selectedAsset.includes('EUR') ? 4 : 2)),
-      bottom: Number((spot * 0.990).toFixed(selectedAsset.includes('EUR') ? 4 : 2)),
+    // Daily Fair Value Gaps from active pair feed
+    const bullishFvg = kronosChartFeed.bullishFvg || {
+      top: Number((spot * 0.995).toFixed(decimals)),
+      bottom: Number((spot * 0.990).toFixed(decimals)),
       type: 'BULLISH',
       status: 'UNFILLED DISCOUNT FVG',
       candleIndex: 20,
       dateStr: 'Daily'
     };
-    const bearishFvg = dailyMarketStructure.bearishFvg || {
-      top: Number((spot * 1.012).toFixed(selectedAsset.includes('EUR') ? 4 : 2)),
-      bottom: Number((spot * 1.006).toFixed(selectedAsset.includes('EUR') ? 4 : 2)),
+    const bearishFvg = kronosChartFeed.bearishFvg || {
+      top: Number((spot * 1.012).toFixed(decimals)),
+      bottom: Number((spot * 1.006).toFixed(decimals)),
       type: 'BEARISH',
       status: 'UNFILLED PREMIUM FVG',
       candleIndex: 12,
@@ -272,15 +512,28 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       bearishFvg,
       structureState: spot >= currentVwap ? 'BULLISH_ORDER_FLOW' : 'BEARISH_ORDER_FLOW'
     };
-  }, [candleSeries, currentQuote.price, selectedAsset, dailyMarketStructure]);
+  }, [candleSeries, currentQuote.price, selectedAsset, kronosChartFeed]);
+
+  // Auto-align Technical Terminal tradeDirection with Macro Verdict unless user manually toggles
+  useEffect(() => {
+    if (isManualDirectionOverride) return;
+    if (macroVerdict.direction === 'Buy') {
+      setTradeDirection('Buy');
+    } else if (macroVerdict.direction === 'Sell') {
+      setTradeDirection('Sell');
+    } else {
+      setTradeDirection(liquidityMetrics.structureState === 'BEARISH_ORDER_FLOW' ? 'Sell' : 'Buy');
+    }
+  }, [macroVerdict, liquidityMetrics.structureState, isManualDirectionOverride]);
 
   // Position Sizing Calculation
   const sizingCalculation = useMemo(() => {
     const equity = accountSize;
     const maxRiskDollars = equity * (riskPercent / 100);
     const slDist = customStopDistance > 0 ? customStopDistance : Math.abs(auditEntry - auditSl);
-    const pipUnit = selectedAsset.includes('EUR') ? 0.0001 : selectedAsset.includes('XAU') ? 0.1 : 1.0;
-    const dollarPerPipPerStandardLot = selectedAsset.includes('EUR') ? 10 : selectedAsset.includes('XAU') ? 10 : 20;
+    const spec = getAssetSpec(selectedAsset, auditEntry || currentQuote.price);
+    const pipUnit = spec.pipUnit;
+    const dollarPerPipPerStandardLot = spec.dollarPerPipPerLot;
 
     const stopPips = slDist > 0 ? slDist / pipUnit : 50;
     const standardLots = stopPips > 0 ? Number((maxRiskDollars / (stopPips * dollarPerPipPerStandardLot)).toFixed(2)) : 0.1;
@@ -540,7 +793,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       const lastIdx = candleSeries.length - 1;
       const startX = (xScale(String(lastIdx)) || 0) + xScale.bandwidth() / 2;
       const spot = currentQuote.price;
-      const volRate = selectedAsset.includes('XAU') ? 0.0018 : selectedAsset.includes('US100') ? 0.0022 : 0.001;
+      const volRate = getAssetSpec(selectedAsset, spot).kronosConeVolRate;
 
       const upperPoints: [number, number][] = [[startX, yScale(spot)]];
       const lowerPoints: [number, number][] = [[startX, yScale(spot)]];
@@ -583,12 +836,12 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       g.append('text')
         .attr('x', endMedian[0] - 8)
         .attr('y', endMedian[1] - 8)
-        .attr('fill', '#C084FC')
+        .attr('fill', tradeDirection === 'Sell' ? '#FDA4AF' : '#C084FC')
         .attr('font-size', '9.5px')
         .attr('font-family', 'monospace')
         .attr('font-weight', 'bold')
         .attr('text-anchor', 'end')
-        .text('Kronos Neural Cone (±1.5σ)');
+        .text(`Kronos Cone (${tradeDirection === 'Buy' ? 'Bullish' : 'Bearish'} ±1.5σ)`);
     }
 
     // 5. Candlesticks (Wick + Body)
@@ -629,6 +882,14 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       .attr('stroke-width', 1.3)
       .attr('stroke-dasharray', '3,3');
 
+    const isYield = selectedAsset.includes('02Y') || selectedAsset.includes('10Y');
+    const isEur = selectedAsset.includes('EUR') || selectedAsset.includes('GBP');
+    const formatPriceText = (val: number) => {
+      if (isYield) return `${val.toFixed(2)}%`;
+      if (isEur) return val.toFixed(4);
+      return val.toFixed(2);
+    };
+
     // Right-hand Price Axis Labels
     yTicks.forEach((tickVal) => {
       g.append('text')
@@ -637,7 +898,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
         .attr('fill', textColor)
         .attr('font-size', '9.5px')
         .attr('font-family', 'monospace')
-        .text(selectedAsset.includes('EUR') ? tickVal.toFixed(4) : tickVal.toFixed(2));
+        .text(formatPriceText(tickVal));
     });
 
     // Spot Price Highlight Flag
@@ -656,7 +917,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       .attr('font-size', '10px')
       .attr('font-family', 'monospace')
       .attr('font-weight', 'bold')
-      .text(selectedAsset.includes('EUR') ? currentQuote.price.toFixed(4) : currentQuote.price.toFixed(2));
+      .text(formatPriceText(currentQuote.price));
 
     // 7. Interactive Hairline Crosshair & Tooltip Overlay
     const hairLine = g
@@ -709,7 +970,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
         const candleX = (xScale(String(closestIdx)) || 0) + xScale.bandwidth() / 2;
         hairLine.attr('x1', candleX).attr('x2', candleX).style('opacity', 1);
 
-        const txt = `${bar.time} | O:${bar.open} H:${bar.high} L:${bar.low} C:${bar.close} | Vol:${bar.volume} | VWAP:${bar.vwap || bar.close}`;
+        const txt = `${bar.time} | O:${formatPriceText(bar.open)} H:${formatPriceText(bar.high)} L:${formatPriceText(bar.low)} C:${formatPriceText(bar.close)} | Vol:${bar.volume} | VWAP:${formatPriceText(bar.vwap || bar.close)}`;
         hudText
           .text(txt)
           .attr('fill', isLight ? '#0F172A' : '#F8FAFC')
@@ -745,16 +1006,16 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     showKronosCone,
     theme,
     tradeDirection,
-    liquidityMetrics
+    liquidityMetrics,
+    kronosChartFeed
   ]);
 
   const handleQuickLogTrade = () => {
     if (onLogTrade) {
-      const pips = Math.abs(auditEntry - auditSl);
       onLogTrade({
         asset: currentQuote.name || selectedAsset,
         direction: tradeDirection,
-        notes: `Technical Terminal Setup: Entry @ ${auditEntry} | Verified SL @ ${auditSl} (outside 15m noise) | TP @ ${auditTp} | Structure: ${liquidityMetrics.structureState}`,
+        notes: `Technical Terminal Setup: Entry @ ${auditEntry} | Verified SL @ ${auditSl} (outside 15m noise) | TP @ ${auditTp} | Structure: ${liquidityMetrics.structureState} | Macro Alignment: ${macroVerdict.macroBias} (${sharedMacro.activeRegime})`,
         riskReward: `1:${auditResult?.realizedRiskReward || '2.5'}`
       });
     }
@@ -764,6 +1025,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     setIsSyncingQuotes(true);
     try {
       await refreshMarketQuotes();
+      setOhlcvRefreshKey((k) => k + 1);
     } finally {
       setIsSyncingQuotes(false);
     }
@@ -813,7 +1075,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
           {/* Live Quote Flash on Mobile Header */}
           <div className="flex items-center gap-1.5">
             <span className="text-xs sm:text-sm font-bold font-mono text-emerald-400">
-              {currentQuote.symbol.includes('EUR')
+              {currentQuote.symbol.includes('02Y') || currentQuote.symbol.includes('10Y')
+                ? `${currentQuote.price.toFixed(2)}%`
+                : currentQuote.symbol.includes('EUR') || currentQuote.symbol.includes('GBP')
                 ? currentQuote.price.toFixed(4)
                 : currentQuote.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
@@ -906,11 +1170,27 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
             { id: 'XAUUSD', label: 'Gold', full: 'Gold (XAU/USD)' },
             { id: 'US100', label: 'Nasdaq 100', full: 'Nasdaq 100 (NQ)' },
             { id: 'US30', label: 'Dow Jones', full: 'Dow Jones (US30)' },
+            { id: 'US02Y', label: '2Y Yield', full: 'US 2-Year Yield (US02Y)' },
+            { id: 'US10Y', label: '10Y Yield', full: 'US 10-Year Yield (US10Y)' },
             { id: 'EURUSD', label: 'EUR/USD', full: 'EUR / USD' },
+            { id: 'GBPUSD', label: 'GBP/USD', full: 'GBP / USD' },
+            { id: 'USDJPY', label: 'USD/JPY', full: 'USD / JPY' },
+            { id: 'DXY', label: 'DXY', full: 'Dollar Index' },
             { id: 'BTCUSD', label: 'Bitcoin', full: 'Bitcoin (BTC)' }
           ].map((item) => {
             const isSelected = selectedAsset === item.id;
             const q = quotes[item.id] || getLiveMarketQuote(item.id);
+            const isYield = item.id.includes('02Y') || item.id.includes('10Y');
+            const isEurOrGbp = item.id.includes('EUR') || item.id.includes('GBP');
+            const isJpyOrDxy = item.id.includes('JPY') || item.id === 'DXY';
+            const displayVal = isYield
+              ? `${q.price.toFixed(2)}%`
+              : isEurOrGbp
+              ? q.price.toFixed(4)
+              : isJpyOrDxy
+              ? q.price.toFixed(2)
+              : Math.round(q.price).toLocaleString();
+
             return (
               <button
                 key={item.id}
@@ -918,14 +1198,14 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 onClick={() => setSelectedAsset(item.id)}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 flex items-center gap-1.5 border ${
                   isSelected
-                    ? 'bg-sky-500/20 border-sky-500/40 text-white shadow-sm'
+                    ? 'bg-sky-500/20 border-sky-500/40 text-white shadow-sm ring-1 ring-sky-400/40'
                     : 'bg-black/30 border-white/5 text-slate-400 hover:text-slate-200 hover:border-white/10'
                 }`}
               >
                 <span className="sm:hidden">{item.label}</span>
                 <span className="hidden sm:inline">{item.full}</span>
                 <span className="font-mono text-emerald-400 font-bold text-[11px]">
-                  {item.id.includes('EUR') ? q.price.toFixed(4) : Math.round(q.price).toLocaleString()}
+                  {displayVal}
                 </span>
               </button>
             );
@@ -1066,16 +1346,16 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="flex items-center gap-1 font-bold text-amber-400">
                       <Sparkles className="w-3 h-3 text-amber-400" />
-                      Daily (1D) Macro Structure
+                      {timeframe} Market Structure ({ohlcvSourceLabel})
                     </span>
                     <span className="text-slate-500">•</span>
-                    <span className="text-emerald-500 font-semibold">Green: Daily Discount FVG</span>
-                    <span className="text-rose-500 font-semibold">Red: Daily Premium FVG</span>
-                    <span className="text-amber-500 font-semibold">Yellow: Daily VWAP</span>
+                    <span className="text-emerald-500 font-semibold">Green: Discount FVG</span>
+                    <span className="text-rose-500 font-semibold">Red: Premium FVG</span>
+                    <span className="text-amber-500 font-semibold">Yellow: VWAP</span>
                     <span className="text-purple-400 font-semibold">Purple: Kronos Forecast Cone</span>
                   </div>
                   <span className="text-[10px] text-sky-400 font-mono hidden md:inline">
-                    Synced with TradingView 1D ({currentQuote.symbol}: {currentQuote.price.toLocaleString()})
+                    {currentQuote.symbol}: {currentQuote.symbol.includes('02Y') || currentQuote.symbol.includes('10Y') ? `${currentQuote.price.toFixed(2)}%` : currentQuote.price.toLocaleString()}
                   </span>
                 </div>
 
@@ -1087,20 +1367,39 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-white/10">
               <div className="flex items-center gap-3 text-xs font-mono">
                 <span className="text-slate-400">
-                  VWAP: <strong className="text-amber-400">{liquidityMetrics.currentVwap}</strong>
+                  VWAP: <strong className="text-amber-400">
+                    {selectedAsset.includes('02Y') || selectedAsset.includes('10Y') ? `${liquidityMetrics.currentVwap.toFixed(2)}%` : liquidityMetrics.currentVwap}
+                  </strong>
                 </span>
                 <span className="text-slate-400">
-                  BSL: <strong className="text-rose-400">{liquidityMetrics.sessionHigh}</strong>
+                  BSL: <strong className="text-rose-400">
+                    {selectedAsset.includes('02Y') || selectedAsset.includes('10Y') ? `${liquidityMetrics.sessionHigh.toFixed(2)}%` : liquidityMetrics.sessionHigh}
+                  </strong>
                 </span>
                 <span className="text-slate-400">
-                  SSL: <strong className="text-emerald-400">{liquidityMetrics.sessionLow}</strong>
+                  SSL: <strong className="text-emerald-400">
+                    {selectedAsset.includes('02Y') || selectedAsset.includes('10Y') ? `${liquidityMetrics.sessionLow.toFixed(2)}%` : liquidityMetrics.sessionLow}
+                  </strong>
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`px-2 py-1 rounded-lg border text-[10px] font-mono font-bold ${
+                    macroVerdict.macroBias === 'Bullish'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : macroVerdict.macroBias === 'Bearish'
+                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  }`}
+                  title={macroVerdict.reason}
+                >
+                  Macro: {macroVerdict.macroBias} ({sharedMacro.activeRegime})
+                </span>
                 <button
                   type="button"
                   onClick={() => {
+                    setIsManualDirectionOverride(true);
                     setTradeDirection(tradeDirection === 'Buy' ? 'Sell' : 'Buy');
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold font-mono transition cursor-pointer border ${
@@ -1108,9 +1407,20 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
                       : 'bg-rose-500/20 border-rose-500/40 text-rose-400'
                   }`}
+                  title="Toggle setup direction (click Sync Macro to return to Macro Terminal bias)"
                 >
                   {tradeDirection === 'Buy' ? '▲ BUY' : '▼ SELL'}
                 </button>
+                {isManualDirectionOverride && macroVerdict.direction !== 'Wait' && macroVerdict.direction !== tradeDirection && (
+                  <button
+                    type="button"
+                    onClick={() => setIsManualDirectionOverride(false)}
+                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[10px] font-mono font-bold text-amber-300 transition cursor-pointer"
+                    title="Reset direction back to Macro Terminal consensus"
+                  >
+                    Sync Macro ({macroVerdict.direction})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsAuditorModalOpen(true)}
@@ -1148,15 +1458,18 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 </h3>
               </div>
               <span className="text-xs font-mono text-slate-400">
-                P10–P90 Percentile Probability Bands • Sub-15ms Latency
+                Regime: <strong className="text-white">{sharedMacro.activeRegime}</strong> · Macro Bias:{' '}
+                <strong className={macroVerdict.macroBias === 'Bullish' ? 'text-emerald-400' : macroVerdict.macroBias === 'Bearish' ? 'text-rose-400' : 'text-amber-400'}>
+                  {macroVerdict.macroBias}
+                </strong>
               </span>
             </div>
 
             <KronosTrajectoryCanvas
               asset={selectedAsset}
               currentPrice={currentQuote.price}
-              macroBias={tradeDirection === 'Buy' ? 'Bullish' : 'Bearish'}
-              regime="GOLDILOCKS"
+              macroBias={isManualDirectionOverride ? (tradeDirection === 'Buy' ? 'Bullish' : 'Bearish') : macroVerdict.macroBias}
+              regime={sharedMacro.activeRegime}
               onSelectSafeStopLoss={(safeSl) => {
                 setAuditSl(safeSl);
               }}
@@ -1219,7 +1532,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                   <Target className="w-3.5 h-3.5 text-emerald-400" />
                   Active Fair Value Gaps (FVG)
                 </span>
-                <span className="text-[11px] font-mono text-emerald-400">15m Timeframe</span>
+                <span className="text-[11px] font-mono text-emerald-400">{timeframe} Timeframe</span>
               </div>
 
               <div className="space-y-3">
@@ -1369,9 +1682,14 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                   Fixed-Fractional & Kelly Criterion Lot Calculator
                 </h3>
               </div>
-              <span className="text-xs font-mono text-slate-400">
-                Calibrated for Prop Firm Challenges & Live Capital
-              </span>
+              <div className="text-left sm:text-right">
+                <span className="text-xs font-mono text-emerald-400 block font-semibold">
+                  Source: {riskSourceLabel}
+                </span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  Max Daily Loss Cap: ${maxDailyLossDollars.toLocaleString()}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1379,10 +1697,15 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 <span className="text-[10px] font-mono text-slate-400 uppercase">Account Equity ($)</span>
                 <input
                   type="number"
-                  step="1000"
+                  step="500"
                   value={accountSize}
-                  onChange={(e) => setAccountSize(parseFloat(e.target.value) || 0)}
-                  className="w-full bg-[#0E131F] border border-white/15 rounded px-2.5 py-1 text-sm font-mono font-bold text-white"
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value) || 0;
+                    setAccountSize(val);
+                    setRiskSourceLabel('Manual Override');
+                    void saveUserMacroState({ accountSize: val });
+                  }}
+                  className="w-full bg-[#0E131F] border border-white/15 rounded px-2.5 py-1 text-sm font-mono font-bold text-white tabular-nums"
                 />
               </div>
 
@@ -1393,7 +1716,11 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                     <button
                       key={r}
                       type="button"
-                      onClick={() => setRiskPercent(r)}
+                      onClick={() => {
+                        setRiskPercent(r);
+                        setRiskSourceLabel('Manual Override');
+                        void saveUserMacroState({ riskPercent: r });
+                      }}
                       className={`px-2 py-1 rounded text-xs font-mono font-bold cursor-pointer ${
                         riskPercent === r ? 'bg-emerald-500 text-slate-950' : 'bg-white/5 text-slate-400 hover:text-white'
                       }`}
@@ -1406,7 +1733,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
 
               <div className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-1">
                 <span className="text-[10px] font-mono text-slate-400 uppercase">Stop Loss Distance</span>
-                <div className="text-sm font-mono font-bold text-white py-1">
+                <div className="text-sm font-mono font-bold text-white py-1 tabular-nums">
                   {sizingCalculation.stopPips} pips / points
                 </div>
               </div>
@@ -1416,21 +1743,21 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
             <div className="p-4 rounded-xl bg-black/50 border border-white/10 grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono text-xs">
               <div className="space-y-1">
                 <span className="text-slate-400 text-[11px] block">Max Dollar Risk:</span>
-                <span className="text-rose-400 font-bold text-sm">
+                <span className={`font-bold text-sm tabular-nums ${sizingCalculation.maxRiskDollars > maxDailyLossDollars * 0.5 ? 'text-amber-400' : 'text-rose-400'}`}>
                   ${sizingCalculation.maxRiskDollars.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="space-y-1">
                 <span className="text-slate-400 text-[11px] block">Standard Lots:</span>
-                <span className="text-emerald-400 font-bold text-sm">{sizingCalculation.standardLots} lots</span>
+                <span className="text-emerald-400 font-bold text-sm tabular-nums">{sizingCalculation.standardLots} lots</span>
               </div>
               <div className="space-y-1">
                 <span className="text-slate-400 text-[11px] block">Micro Lots / Minis:</span>
-                <span className="text-sky-400 font-bold text-sm">{sizingCalculation.microLots} units</span>
+                <span className="text-sky-400 font-bold text-sm tabular-nums">{sizingCalculation.microLots} units</span>
               </div>
               <div className="space-y-1">
                 <span className="text-slate-400 text-[11px] block">Half-Kelly Suggestion:</span>
-                <span className="text-[#B388FF] font-bold text-sm">{sizingCalculation.kellySuggestedPercent}%</span>
+                <span className="text-[#B388FF] font-bold text-sm tabular-nums">{sizingCalculation.kellySuggestedPercent}%</span>
               </div>
             </div>
           </div>
@@ -1481,7 +1808,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                       <td className="py-2.5 px-3 font-bold text-white">{sym}</td>
                       <td className="py-2.5 px-3 text-slate-300 font-sans">{q.name}</td>
                       <td className="py-2.5 px-3 text-right font-bold text-emerald-400">
-                        {sym.includes('EUR')
+                        {sym.includes('02Y') || sym.includes('10Y')
+                          ? `${q.price.toFixed(2)}%`
+                          : sym.includes('EUR') || sym.includes('GBP')
                           ? q.price.toFixed(4)
                           : q.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
@@ -1490,10 +1819,22 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                         {q.changePct}%
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-400">
-                        {q.high ? (sym.includes('EUR') ? q.high.toFixed(4) : q.high.toLocaleString()) : '—'}
+                        {q.high
+                          ? sym.includes('02Y') || sym.includes('10Y')
+                            ? `${q.high.toFixed(2)}%`
+                            : sym.includes('EUR') || sym.includes('GBP')
+                            ? q.high.toFixed(4)
+                            : q.high.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-400">
-                        {q.low ? (sym.includes('EUR') ? q.low.toFixed(4) : q.low.toLocaleString()) : '—'}
+                        {q.low
+                          ? sym.includes('02Y') || sym.includes('10Y')
+                            ? `${q.low.toFixed(2)}%`
+                            : sym.includes('EUR') || sym.includes('GBP')
+                            ? q.low.toFixed(4)
+                            : q.low.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <button
@@ -1577,7 +1918,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
           stopLoss={auditSl}
           takeProfit={auditTp}
           timeframe={timeframe}
-          macroBias={tradeDirection === 'Buy' ? 'Bullish' : 'Bearish'}
+          macroBias={isManualDirectionOverride ? (tradeDirection === 'Buy' ? 'Bullish' : 'Bearish') : macroVerdict.macroBias}
           onApplySafeStop={(safeSl) => {
             setAuditSl(safeSl);
             setIsAuditorModalOpen(false);
