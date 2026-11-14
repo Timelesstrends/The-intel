@@ -324,13 +324,8 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
                 return (
                   <div
                     key={ind.id}
-                    className={`group relative p-3.5 rounded-xl border ${cardBorder} transition-all duration-200 hover:shadow-lg flex flex-col justify-between space-y-3 cursor-pointer`}
-                    onClick={() => {
-                      if (ind.historicalDataUrl) {
-                        window.open(ind.historicalDataUrl, '_blank', 'noopener,noreferrer');
-                      }
-                    }}
-                    title={`Click to view historical series ${ind.seriesId || ind.name} at data.bls.gov`}
+                    className={`group relative p-3.5 rounded-xl border ${cardBorder} transition-all duration-200 hover:shadow-lg flex flex-col justify-between space-y-3`}
+                    title={`${ind.seriesId || ind.name} — Click Historical Data or Release below`}
                   >
                     {/* Top Row: Icon + Title + Series ID */}
                     <div className="space-y-1">

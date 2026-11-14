@@ -5,16 +5,84 @@ import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 
-// Resolve Firebase Project ID for optional ID Token verification
+// Resolve Firebase Project ID & Firestore Database ID
 let FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "";
+let FIRESTORE_DB_ID = process.env.FIRESTORE_DB_ID || "(default)";
 try {
   const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
   if (fs.existsSync(cfgPath)) {
     const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     if (cfg?.projectId) FIREBASE_PROJECT_ID = cfg.projectId;
+    if (cfg?.firestoreDatabaseId) FIRESTORE_DB_ID = cfg.firestoreDatabaseId;
   }
 } catch {
   // Optional config
+}
+
+const BRIDGE_DATA_DIR = path.join(process.cwd(), ".trademind-data");
+const BRIDGE_KEY_FILE = path.join(BRIDGE_DATA_DIR, "bridge.key");
+function loadOrCreateBridgeSecret(): string {
+  if (process.env.BRIDGE_SECRET && process.env.BRIDGE_SECRET.length >= 16) {
+    return process.env.BRIDGE_SECRET;
+  }
+  try {
+    if (fs.existsSync(BRIDGE_KEY_FILE)) {
+      const existing = fs.readFileSync(BRIDGE_KEY_FILE, "utf8").trim();
+      if (existing.length >= 32) return existing;
+    }
+    if (!fs.existsSync(BRIDGE_DATA_DIR)) {
+      fs.mkdirSync(BRIDGE_DATA_DIR, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    fs.writeFileSync(BRIDGE_KEY_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.createHash("sha256").update(FIREBASE_PROJECT_ID || "the-intel-bridge").digest("hex");
+  }
+}
+const BRIDGE_SECRET = loadOrCreateBridgeSecret();
+
+function signBridgeToken(userId: string): string {
+  return crypto.createHmac("sha256", BRIDGE_SECRET).update(String(userId || "u_guest")).digest("hex").slice(0, 32);
+}
+
+function verifyBridgeToken(userId: string, providedToken: string): boolean {
+  if (!userId || !providedToken || typeof providedToken !== "string") return false;
+  const expected = signBridgeToken(userId);
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(providedToken.trim(), "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+let cloudRunTokenCache: { token: string; expiresAt: number } | null = null;
+async function getCloudRunAccessToken(): Promise<string | null> {
+  if (cloudRunTokenCache && Date.now() < cloudRunTokenCache.expiresAt) {
+    return cloudRunTokenCache.token;
+  }
+  if (!process.env.K_SERVICE && !process.env.CLOUD_RUN_JOB) {
+    return null;
+  }
+  try {
+    const resp = await fetch(
+      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+      {
+        headers: { "Metadata-Flavor": "Google" },
+        signal: AbortSignal.timeout(1000),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+    if (data?.access_token) {
+      cloudRunTokenCache = {
+        token: data.access_token,
+        expiresAt: Date.now() + Math.max(30, (data.expires_in || 300) - 30) * 1000,
+      };
+      return data.access_token;
+    }
+  } catch {
+    // Metadata server unavailable locally
+  }
+  return null;
 }
 
 interface VerifiedAuthUser {
@@ -517,10 +585,92 @@ async function startServer() {
     });
   });
 
-  // API Route: Receive MetaTrader account history from local terminal script
-  app.post("/api/upload-terminal-history", (req, res) => {
+  async function readCloudLockRest(userId: string): Promise<TerminalLockState | null> {
+    if (!FIREBASE_PROJECT_ID || !userId || userId === "u_guest") return null;
+    const accessToken = await getCloudRunAccessToken();
+    if (!accessToken) return null;
     try {
-      const { accountNumber, serverName, trades } = req.body;
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/user_locks/${encodeURIComponent(userId)}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!resp.ok) return null;
+      const doc = (await resp.json()) as any;
+      const fields = doc?.fields;
+      if (!fields) return null;
+      const locked = Boolean(fields.locked?.booleanValue);
+      const unlockAt = Number(fields.unlockAt?.integerValue ?? fields.unlockAt?.doubleValue ?? 0);
+      const reason = String(fields.reason?.stringValue || "");
+      const updatedAt = String(fields.updatedAt?.stringValue || new Date().toISOString());
+      return { locked, unlockAt, reason, updatedAt };
+    } catch {
+      return null;
+    }
+  }
+
+  async function writeCloudLockRest(userId: string, state: TerminalLockState): Promise<void> {
+    if (!FIREBASE_PROJECT_ID || !userId || userId === "u_guest") return;
+    const accessToken = await getCloudRunAccessToken();
+    if (!accessToken) return;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/user_locks/${encodeURIComponent(userId)}`;
+      await fetch(url, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fields: {
+            locked: { booleanValue: state.locked },
+            reason: { stringValue: state.reason },
+            unlockAt: { integerValue: String(Math.round(state.unlockAt)) },
+            updatedAt: { stringValue: state.updatedAt },
+          },
+        }),
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {
+      // Non-fatal fallback to disk store
+    }
+  }
+
+  // API Route: Fetch per-user HMAC Bridge Token for MetaTrader EA & sync_script.py
+  app.get("/api/bridge-token", (req: any, res) => {
+    const uid = req.authUser?.uid;
+    if (!uid) {
+      return res.status(401).json({ error: "Firebase ID Bearer token is required to issue a Bridge Token." });
+    }
+    return res.json({
+      success: true,
+      userId: uid,
+      bridgeToken: signBridgeToken(uid),
+    });
+  });
+
+  // API Route: Receive MetaTrader account history from local terminal script (requires Firebase Bearer or Bridge Token)
+  app.post("/api/upload-terminal-history", (req: any, res) => {
+    try {
+      const { accountNumber, serverName, trades, userId, bridgeToken } = req.body || {};
+      const headerToken = String(req.headers["x-bridge-token"] || bridgeToken || "").trim();
+      const targetUserId = String(req.authUser?.uid || userId || "u_guest").trim();
+
+      const hasFirebaseAuth = Boolean(req.authUser?.uid);
+      const hasValidBridgeToken = headerToken.length > 0 && verifyBridgeToken(targetUserId, headerToken);
+      const isLocalLoopback =
+        !req.headers["x-forwarded-for"] &&
+        (req.ip === "127.0.0.1" || req.ip === "::1" || req.ip === "::ffff:127.0.0.1");
+
+      if (!hasFirebaseAuth && !hasValidBridgeToken && !isLocalLoopback) {
+        return res.status(401).json({
+          error: "Unauthorized: provide a valid X-Bridge-Token (from Settings -> Exchange Link) or Firebase Bearer token."
+        });
+      }
+      if (headerToken && !hasFirebaseAuth && !hasValidBridgeToken) {
+        return res.status(401).json({ error: "Invalid Bridge Token for specified userId." });
+      }
+
       if (!accountNumber) {
         return res.status(400).json({ error: "Missing required parameter: accountNumber" });
       }
@@ -528,7 +678,7 @@ async function startServer() {
         return res.status(400).json({ error: "Missing or invalid trades list." });
       }
 
-      console.log(`[MT Sync Core] Received ${trades.length} trades from terminal script for account #${accountNumber} on server: ${serverName}`);
+      console.log(`[MT Sync Core] Received ${trades.length} trades from terminal script for account #${accountNumber} (${serverName || "Live"})`);
       terminalHistoriesMap.set(String(accountNumber).trim(), trades);
       persistStore();
 
@@ -545,9 +695,25 @@ async function startServer() {
   });
 
   // API Route: EA Cooldown Lock Status (polled by TheIntelShield.mq4 / .mq5 Expert Advisors)
-  app.get("/api/lock-status", (req, res) => {
+  app.get("/api/lock-status", async (req: any, res) => {
     const userId = String(req.query.userId || "u_guest").trim() || "u_guest";
-    const entry = terminalLockStatesMap.get(userId);
+    const bridgeToken = String(req.query.token || req.headers["x-bridge-token"] || "").trim();
+
+    if (bridgeToken && userId !== "u_guest") {
+      if (!verifyBridgeToken(userId, bridgeToken)) {
+        return res.status(401).json({ error: "Invalid EA Bridge Token for requested userId." });
+      }
+    }
+
+    let entry = terminalLockStatesMap.get(userId);
+    if (!entry) {
+      const cloudEntry = await readCloudLockRest(userId);
+      if (cloudEntry) {
+        entry = cloudEntry;
+        terminalLockStatesMap.set(userId, cloudEntry);
+      }
+    }
+
     const now = Date.now();
 
     if (entry && entry.locked && entry.unlockAt > now) {
@@ -564,13 +730,15 @@ async function startServer() {
     }
 
     if (entry && entry.locked && entry.unlockAt <= now) {
-      terminalLockStatesMap.set(userId, {
+      const unlockedState: TerminalLockState = {
         locked: false,
         reason: "",
         unlockAt: 0,
         updatedAt: new Date().toISOString()
-      });
+      };
+      terminalLockStatesMap.set(userId, unlockedState);
       persistStore();
+      writeCloudLockRest(userId, unlockedState).catch(() => {});
     }
 
     return res.json({
@@ -584,23 +752,14 @@ async function startServer() {
     });
   });
 
-  app.post("/api/lock-status", async (req, res) => {
+  app.post("/api/lock-status", async (req: any, res) => {
     try {
       let requestedUserId = String(req.body?.userId || "u_guest").trim() || "u_guest";
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith("Bearer ")) {
-        const token = authHeader.slice(7).trim();
-        try {
-          const verified = await verifyFirebaseIdToken(token);
-          if (verified?.uid) {
-            if (requestedUserId !== "u_guest" && requestedUserId !== verified.uid) {
-              return res.status(403).json({ error: "Forbidden: token UID does not match requested userId." });
-            }
-            requestedUserId = verified.uid;
-          }
-        } catch {
-          // Allow graceful fallback if cert lookup unavailable offline
+      if (req.authUser?.uid) {
+        if (requestedUserId !== "u_guest" && requestedUserId !== req.authUser.uid) {
+          return res.status(403).json({ error: "Forbidden: token UID does not match requested userId." });
         }
+        requestedUserId = req.authUser.uid;
       }
 
       const locked = Boolean(req.body?.locked);
@@ -615,6 +774,7 @@ async function startServer() {
       };
       terminalLockStatesMap.set(requestedUserId, state);
       persistStore();
+      writeCloudLockRest(requestedUserId, state).catch(() => {});
       return res.json({
         success: true,
         userId: requestedUserId,
@@ -1389,6 +1549,68 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     const cached = ohlcvCache.get(cacheKey);
     if (!force && cached && Date.now() - cached.ts < 30000) {
       return res.json({ ...cached.data, cached: true });
+    }
+
+    const cleanAsset = asset.toUpperCase().replace(/[\s\/-]/g, "");
+    const isUs02y = cleanAsset.includes("02Y") || cleanAsset === "2Y" || cleanAsset === "US2Y";
+    if (isUs02y && timeframe === "1D") {
+      try {
+        const dgsResp = await fetch("https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS2", {
+          signal: AbortSignal.timeout(4000),
+          headers: { "User-Agent": "Mozilla/5.0" },
+        });
+        if (dgsResp.ok) {
+          const csv = await dgsResp.text();
+          const obs = csv
+            .trim()
+            .split(/\r?\n/)
+            .slice(1)
+            .map((line) => {
+              const [dateStr, valStr] = line.split(",");
+              const val = Number(valStr);
+              return dateStr && Number.isFinite(val) ? { dateStr, val } : null;
+            })
+            .filter((x): x is { dateStr: string; val: number } => x !== null)
+            .slice(-42);
+
+          if (obs.length >= 10) {
+            let cumVP = 0;
+            let cumV = 0;
+            const dgsBars = obs.map((pt, idx) => {
+              const open = idx > 0 ? obs[idx - 1].val : pt.val;
+              const close = pt.val;
+              const high = Number((Math.max(open, close) + 0.015).toFixed(3));
+              const low = Number((Math.min(open, close) - 0.015).toFixed(3));
+              const volume = 25000 + idx * 450;
+              cumVP += ((high + low + close) / 3) * volume;
+              cumV += volume;
+              const d = new Date(`${pt.dateStr}T16:00:00Z`);
+              return {
+                time: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+                timestamp: d.getTime(),
+                open: Number(open.toFixed(3)),
+                high,
+                low,
+                close: Number(close.toFixed(3)),
+                volume,
+                vwap: Number((cumVP / cumV).toFixed(3)),
+              };
+            });
+            const dgsPayload = {
+              success: true,
+              asset,
+              timeframe,
+              yahooSymbol: "FRED:DGS2",
+              source: "FRED US 2Y Treasury (DGS2)",
+              bars: dgsBars,
+            };
+            ohlcvCache.set(cacheKey, { ts: Date.now(), data: dgsPayload });
+            return res.json(dgsPayload);
+          }
+        }
+      } catch {
+        // Fall through to Yahoo curve
+      }
     }
 
     const { yahooSymbol, interval, range, decimals } = resolveYahooChartMapping(asset, timeframe);
@@ -2783,22 +3005,43 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
 
   // Serve Vite Frontend (initialize concurrently so HTTP port binds immediately for fast startup readiness)
   if (process.env.NODE_ENV !== "production") {
-    let viteMiddleware: any = null;
+    let viteServer: any = null;
     const viteInitPromise = createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: "spa",
     }).then((vite) => {
-      viteMiddleware = vite.middlewares;
+      viteServer = vite;
       return vite;
     });
 
     app.use(async (req, res, next) => {
       try {
-        const middleware = viteMiddleware || (await viteInitPromise).middlewares;
-        return middleware(req, res, next);
+        const vite = viteServer || (await viteInitPromise);
+        if (req.path === "/@vite/client") {
+          const transformed = await vite.transformRequest("/@vite/client");
+          if (transformed?.code) {
+            const patchedCode = transformed.code
+              .replace(
+                /transport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/g,
+                "/* HMR disabled: skipped transport.connect */"
+              )
+              .replace(
+                /throw new Error\(["']send was called before connect["']\);?/g,
+                "return;"
+              )
+              .replace(
+                /throw new Error\(["']invoke was called before connect["']\);?/g,
+                "return undefined;"
+              );
+            res.status(200).setHeader("Content-Type", "application/javascript; charset=utf-8");
+            return res.send(patchedCode);
+          }
+        }
+        return vite.middlewares(req, res, next);
       } catch (err) {
         return next(err);
       }

@@ -1,7 +1,7 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { apiFetch } from './api';
-import { Trade, TradingPlan, UserProfile } from '../types';
+import { CheckIn, Trade, TradingPlan, UserProfile } from '../types';
 import { MacroScoreBreakdown } from '../data/macroProtocolData';
 
 export const TRADES_UPDATED_EVENT = 'the-intel-trades-updated';
@@ -406,3 +406,186 @@ export async function syncLockStateEverywhere(
     }
   }
 }
+
+/**
+ * Pure helper updating a trade record by tradeId and returning sorted list.
+ */
+export function updateTradeInList(trades: Trade[], updated: Trade): Trade[] {
+  const exists = trades.some((t) => t.tradeId === updated.tradeId);
+  const next = exists
+    ? trades.map((t) => (t.tradeId === updated.tradeId ? updated : t))
+    : [updated, ...trades];
+  return [...next].sort((a, b) => {
+    const tA = new Date(a.createdAt || 0).getTime();
+    const tB = new Date(b.createdAt || 0).getTime();
+    return tB - tA;
+  });
+}
+
+/**
+ * Persists an edited/closed trade (including realized P&L) across localStorage,
+ * live workspace listeners, and Firestore `user_trades/{uid}`.
+ */
+export async function updateTradeEverywhere(
+  updatedTrade: Trade,
+  activeProfile?: UserProfile | null
+): Promise<Trade[]> {
+  const currentUid = getActiveUid(activeProfile);
+  const storageKey =
+    currentUid !== 'u_guest' && currentUid !== 'u1'
+      ? `trademind_trades_${currentUid}`
+      : 'trademind_trades';
+
+  let existingTrades: Trade[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const existingRaw = localStorage.getItem(storageKey) || localStorage.getItem('trademind_trades');
+      existingTrades = existingRaw ? JSON.parse(existingRaw) : [];
+    } catch {
+      existingTrades = [];
+    }
+  }
+
+  const updated = updateTradeInList(existingTrades, updatedTrade);
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(updated));
+      localStorage.setItem('trademind_trades', JSON.stringify(updated));
+      window.dispatchEvent(new CustomEvent(TRADES_UPDATED_EVENT, { detail: { trades: updated, updated: updatedTrade } }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  if (auth.currentUser?.uid) {
+    const firebaseUid = auth.currentUser.uid;
+    try {
+      await setDoc(doc(db, 'user_trades', firebaseUid), { trades: updated.slice(0, 5000) }, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `user_trades/${firebaseUid}`);
+    }
+  }
+
+  return updated;
+}
+
+/**
+ * Deletes all Firestore documents belonging to a signed-in user during full account wipe.
+ */
+export async function deleteAllCloudUserData(uid?: string): Promise<void> {
+  const firebaseUid = auth.currentUser?.uid || uid;
+  if (!firebaseUid || firebaseUid === 'u_guest' || firebaseUid === 'u1') return;
+
+  const collections = ['users', 'user_trades', 'trading_plans', 'user_checkins', 'macro_state', 'user_locks'];
+  await Promise.all(
+    collections.map(async (colName) => {
+      try {
+        await deleteDoc(doc(db, colName, firebaseUid));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `${colName}/${firebaseUid}`);
+      }
+    })
+  );
+}
+
+export interface FullWorkspaceBackup {
+  version: number;
+  exportedAt: string;
+  trades: Trade[];
+  checkIns: CheckIn[];
+  tradingPlan: TradingPlan | null;
+  macroState: PersistedMacroState;
+}
+
+export function buildWorkspaceBackup(params: {
+  trades: Trade[];
+  checkIns: CheckIn[];
+  tradingPlan: TradingPlan | null;
+  uid?: string;
+}): FullWorkspaceBackup {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    trades: Array.isArray(params.trades) ? params.trades : [],
+    checkIns: Array.isArray(params.checkIns) ? params.checkIns : [],
+    tradingPlan: params.tradingPlan || null,
+    macroState: loadLocalMacroState(params.uid),
+  };
+}
+
+export function parseWorkspaceBackup(rawJson: string): FullWorkspaceBackup {
+  const parsed = JSON.parse(rawJson);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid backup JSON file.');
+  }
+  if (!Array.isArray(parsed.trades) || !Array.isArray(parsed.checkIns)) {
+    throw new Error('Backup file is missing required trades or checkIns arrays.');
+  }
+  return {
+    version: Number(parsed.version || 1),
+    exportedAt: String(parsed.exportedAt || new Date().toISOString()),
+    trades: parsed.trades,
+    checkIns: parsed.checkIns,
+    tradingPlan: parsed.tradingPlan && typeof parsed.tradingPlan === 'object' ? parsed.tradingPlan : null,
+    macroState: {
+      ...DEFAULT_PERSISTED_MACRO_STATE,
+      ...(parsed.macroState || {}),
+    },
+  };
+}
+
+/**
+ * Fetches an HMAC-signed per-user Bridge Token from `/api/bridge-token` using Firebase ID Auth.
+ */
+export async function fetchUserBridgeToken(): Promise<{ userId: string; bridgeToken: string } | null> {
+  if (!auth.currentUser) return null;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const res = await apiFetch('/api/bridge-token', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data.bridgeToken && data.userId) {
+      return { userId: String(data.userId), bridgeToken: String(data.bridgeToken) };
+    }
+  } catch {
+    // ignore offline errors
+  }
+  return null;
+}
+
+/**
+ * Reconciles active lockouts stored in Firestore `user_locks/{uid}` back onto `/api/lock-status`
+ * after cold starts or server restarts.
+ */
+export async function reconcileCloudLockToServer(): Promise<void> {
+  if (!auth.currentUser?.uid) return;
+  const uid = auth.currentUser.uid;
+  try {
+    const snap = await getDoc(doc(db, 'user_locks', uid));
+    if (!snap.exists()) return;
+    const data = snap.data() as { locked?: boolean; unlockAt?: number; reason?: string };
+    if (data?.locked && typeof data.unlockAt === 'number' && data.unlockAt > Date.now()) {
+      const remainingMin = Math.max(1, Math.ceil((data.unlockAt - Date.now()) / 60000));
+      const idToken = await auth.currentUser.getIdToken();
+      await apiFetch('/api/lock-status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          userId: uid,
+          locked: true,
+          minutes: remainingMin,
+          reason: data.reason || 'Behavioral safety cooldown active',
+        }),
+      }).catch(() => {});
+    }
+  } catch {
+    // ignore offline errors
+  }
+}
+

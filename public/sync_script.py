@@ -19,9 +19,11 @@ import time
 import datetime
 import urllib.request
 
-# Configuration
-# Change this to your deployed TradeMind URL if running in cloud, or keep localhost:3000
-APP_URL = "http://localhost:3000"
+import os
+# Configuration (override via env vars or copy pre-configured values from The Intel -> Exchange Link)
+APP_URL = os.environ.get("INTEL_APP_URL", "http://localhost:3000").rstrip("/")
+USER_ID = os.environ.get("INTEL_USER_ID", "u_guest")
+BRIDGE_TOKEN = os.environ.get("INTEL_BRIDGE_TOKEN", "")
 
 def get_real_mt5_history(login_id, password, server):
     """
@@ -168,12 +170,16 @@ def send_data_to_app(account_number, server_name, trades):
     payload = {
         "accountNumber": account_number,
         "serverName": server_name,
+        "userId": USER_ID,
+        "bridgeToken": BRIDGE_TOKEN,
         "trades": trades
     }
     
     headers = {
         "Content-Type": "application/json"
     }
+    if BRIDGE_TOKEN:
+        headers["X-Bridge-Token"] = BRIDGE_TOKEN
 
     try:
         data = json.dumps(payload).encode('utf-8')

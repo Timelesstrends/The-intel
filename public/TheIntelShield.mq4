@@ -10,6 +10,7 @@
 
 input string ApiUrl             = "http://localhost:3000/api/lock-status"; // Your deployed app /api/lock-status URL
 input string UserId             = "u_guest";                               // Copy User ID from Settings -> Exchange Link
+input string BridgeToken        = "";                                      // HMAC Bridge Token from Export Shield EA modal
 input int    PollSeconds        = 3;                                       // Poll interval (seconds)
 input bool   CloseOpenPositions = true;                                    // Close open market orders when locked
 input bool   DeletePendingOrders= true;                                    // Delete pending limit/stop orders when locked
@@ -56,7 +57,7 @@ void PollLockState()
    g_lastPoll = TimeCurrent();
    char post[], result[];
    string headers;
-   string url = ApiUrl + "?userId=" + UserId;
+   string url = ApiUrl + "?userId=" + UserId + (StringLen(BridgeToken) > 0 ? "&token=" + BridgeToken : "");
 
    ResetLastError();
    int res = WebRequest("GET", url, "", NULL, 3000, post, 0, result, headers);

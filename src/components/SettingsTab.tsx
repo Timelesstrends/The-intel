@@ -4,7 +4,7 @@ import {
   User, Shield, Key, Cpu, Download, RefreshCw, AlertTriangle, 
   Sparkles, CheckCircle2, Clock, Flame, ChevronRight, LogOut,
   Sliders, Info, HelpCircle, Save, Check, Search, X, ExternalLink, Link2, Award,
-  Volume2, Smartphone, Lock, Sun, Moon
+  Volume2, Smartphone, Lock, Sun, Moon, Upload
 } from 'lucide-react';
 import { UserProfile, CheckIn, Trade, EmotionType } from '../types';
 import { getScreenshot70Trades } from './screenshotTrades';
@@ -12,6 +12,7 @@ import { RECOMMENDED_BROKERS } from '../config/brokers';
 import { apiFetch } from '../lib/api';
 import { generateLocalSyncedTrades } from '../lib/fallbacks';
 import { PWAInstallButton } from './PWAInstallBanner';
+import { fetchUserBridgeToken } from '../lib/cloudSyncService';
 
 
 const REAL_COMMUNITY_BROKER_SERVERS = [
@@ -93,6 +94,8 @@ interface SettingsTabProps {
   appLockOnStart: boolean;
   setAppLockOnStart: (v: boolean) => void;
   triggerTactileFeedback: (type: 'tap' | 'success' | 'warning' | 'lock_click', soundOn?: boolean, hapticOn?: boolean) => void;
+  onExportFullBackup?: () => void;
+  onImportFullBackup?: (file: File) => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -144,6 +147,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   appLockOnStart,
   setAppLockOnStart,
   triggerTactileFeedback,
+  onExportFullBackup,
+  onImportFullBackup,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<'guardrails' | 'broker' | 'copilot' | 'account'>('guardrails');
   const [configBrokerServer, setConfigBrokerServer] = useState(user?.linkedAccount?.brokerServer || '');
@@ -794,6 +799,30 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   {/* Sync & Perform Analysis Segment */}
                   {user?.linkedAccount && user.linkedAccount.broker !== 'None' && (
                     <div className="border-t border-border-color pt-3 space-y-4">
+                      <div className="bg-[#161B22]/80 border border-white/5 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-left">
+                        <div className="space-y-0.5">
+                          <span className="block text-[10.5px] font-bold text-slate-200">Desktop MetaTrader Bridge Auth</span>
+                          <span className="block text-[9px] text-slate-400 font-sans">Copies live host URL, UID, and HMAC Bridge Token for <code className="text-emerald-400">sync_script.py</code>.</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+                            const tokenData = await fetchUserBridgeToken();
+                            const uid = tokenData?.userId || user?.userId || 'u_guest';
+                            const token = tokenData?.bridgeToken || '';
+                            const cmd = `INTEL_APP_URL="${origin}" INTEL_USER_ID="${uid}" INTEL_BRIDGE_TOKEN="${token}" python3 sync_script.py`;
+                            await navigator.clipboard.writeText(cmd);
+                            showNotice(
+                              token ? 'Copied authenticated sync_script.py command with HMAC Bridge Token!' : 'Copied local sync_script.py command (sign in with Firebase for cloud token).',
+                              'success'
+                            );
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold cursor-pointer transition"
+                        >
+                          Copy Sync Env
+                        </button>
+                      </div>
                       <button
                         type="button"
                         disabled={perfSyncLoading}
@@ -1389,7 +1418,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
 
                 {/* Offline Progressive Web App Install */}
-                <div className="border-t border-border-color/60 pt-4">
+                <div className="border-t border-border-color/60 pt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3 bg-[#101216]/60 border border-white/5 p-3 rounded-xl">
                     <div className="space-y-0.5">
                       <span className="block text-xs font-bold text-slate-200">Standalone App &amp; Offline Mode</span>
@@ -1397,6 +1426,44 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
                     <PWAInstallButton variant="card" />
                   </div>
+
+                  {/* Full Workspace JSON Backup & Restore */}
+                  {(onExportFullBackup || onImportFullBackup) && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-[#101216]/60 border border-white/5 p-3 rounded-xl">
+                      <div className="space-y-0.5">
+                        <span className="block text-xs font-bold text-slate-200">Full Workspace Backup (JSON)</span>
+                        <span className="block text-[9.5px] text-slate-500 font-sans">Export or restore trades, check-ins, Trading Plan, checklists &amp; score overrides.</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {onExportFullBackup && (
+                          <button
+                            type="button"
+                            onClick={onExportFullBackup}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[10.5px] font-semibold cursor-pointer transition"
+                          >
+                            <Download className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Export JSON</span>
+                          </button>
+                        )}
+                        {onImportFullBackup && (
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7C4DFF]/15 hover:bg-[#7C4DFF]/25 border border-[#7C4DFF]/30 text-[#D8B4FE] text-[10.5px] font-semibold cursor-pointer transition">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Restore JSON</span>
+                            <input
+                              type="file"
+                              accept=".json,application/json"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) onImportFullBackup(file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Secure Passcode Section */}

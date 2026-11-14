@@ -40,6 +40,13 @@ import {
 } from '../lib/macroBiasStore';
 import {
   mergeTradesLists,
+  updateTradeEverywhere,
+  deleteAllCloudUserData,
+  buildWorkspaceBackup,
+  parseWorkspaceBackup,
+  fetchUserBridgeToken,
+  reconcileCloudLockToServer,
+  saveUserMacroState,
   TRADES_UPDATED_EVENT,
   PLAN_UPDATED_EVENT
 } from '../lib/cloudSyncService';
@@ -495,6 +502,9 @@ export default function InteractiveApp({
         } catch {
           // Local storage trades already active
         }
+
+        // Reconcile active Firestore lockouts onto backend `/api/lock-status` after cold starts
+        reconcileCloudLockToServer();
       }
     };
     fetchCloudData();
@@ -820,8 +830,12 @@ export default function InteractiveApp({
     }
   };
 
-  // Perform full system reset and state wipe (Local storage + React tree states)
+  // Perform full system reset and state wipe (Cloud Firestore + Local storage + React tree states)
   const handleResetAllData = () => {
+    const activeUid = auth.currentUser?.uid || user?.userId;
+    if (activeUid) {
+      deleteAllCloudUserData(activeUid).catch(() => {});
+    }
     localStorage.clear();
     setUser(null);
     setAuthScreen('splash');
@@ -837,7 +851,7 @@ export default function InteractiveApp({
     setStressToleranceThreshold(7);
     setSessionNotesList([]);
     setSimulationLogs([
-      'System reset completed. Data wiped.',
+      'System reset completed. Cloud & local data wiped.',
       'System initialization successful.',
       'The Intel Security core online.',
       'Shield is ARMED and guarding MetaTrader Orderbook.'
@@ -845,6 +859,7 @@ export default function InteractiveApp({
     setCooldownActive(false);
     setCooldownRemaining(0);
     setShowResetConfirm(false);
+    window.dispatchEvent(new CustomEvent(TRADES_UPDATED_EVENT, { detail: { trades: [] } }));
   };
 
   // Toast / Status notify feedback when logging trade sessions
@@ -1145,6 +1160,36 @@ export default function InteractiveApp({
   });
   const [cooldownReason, setCooldownReason] = useState<string>('Pre-empted Cortisol Reset');
   const [showMqlCopier, setShowMqlCopier] = useState<boolean>(false);
+  const [eaBridgeToken, setEaBridgeToken] = useState<string>('');
+  useEffect(() => {
+    if (showMqlCopier && auth.currentUser && !eaBridgeToken) {
+      fetchUserBridgeToken().then((res) => {
+        if (res?.bridgeToken) setEaBridgeToken(res.bridgeToken);
+      });
+    }
+  }, [showMqlCopier, eaBridgeToken]);
+  const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
+  const [editTradeDraft, setEditTradeDraft] = useState<{
+    profitLoss: string;
+    riskReward: string;
+    emotionBefore: EmotionType;
+    emotionAfter: EmotionType;
+    ruleFollowed: boolean;
+    notes: string;
+  }>({
+    profitLoss: '0',
+    riskReward: '1:2',
+    emotionBefore: 'Calm',
+    emotionAfter: 'Calm',
+    ruleFollowed: true,
+    notes: ''
+  });
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
   const [mqlPlatform, setMqlPlatform] = useState<'mql4' | 'mql5'>('mql5');
   const [breathingPhase, setBreathingPhase] = useState<'Inhale' | 'Hold' | 'Exhale' | 'Hold_Out'>('Inhale');
@@ -3227,6 +3272,80 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     ]);
   };
 
+  const openEditTradeModal = (trade: Trade) => {
+    setEditingTrade(trade);
+    setEditTradeDraft({
+      profitLoss: String(trade.profitLoss ?? 0),
+      riskReward: trade.riskReward || '1:2',
+      emotionBefore: trade.emotionBefore || 'Calm',
+      emotionAfter: trade.emotionAfter || 'Calm',
+      ruleFollowed: trade.ruleFollowed !== false,
+      notes: trade.notes || ''
+    });
+  };
+
+  const handleSaveEditedTrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTrade) return;
+    const parsedPnl = parseFloat(editTradeDraft.profitLoss);
+    const updatedTrade: Trade = {
+      ...editingTrade,
+      profitLoss: Number.isFinite(parsedPnl) ? parsedPnl : 0,
+      riskReward: editTradeDraft.riskReward.trim() || '1:2',
+      emotionBefore: editTradeDraft.emotionBefore,
+      emotionAfter: editTradeDraft.emotionAfter,
+      ruleFollowed: editTradeDraft.ruleFollowed,
+      notes: editTradeDraft.notes.trim()
+    };
+    const nextList = await updateTradeEverywhere(updatedTrade, user);
+    setTrades(nextList);
+    setEditingTrade(null);
+    setTradeSuccessToast(`Updated ${updatedTrade.asset} (${updatedTrade.profitLoss >= 0 ? '+' : '-'}${formatCurrencySymbol()}${Math.abs(updatedTrade.profitLoss)})`);
+    setTimeout(() => setTradeSuccessToast(null), 3500);
+  };
+
+  const handleExportFullBackup = () => {
+    const backup = buildWorkspaceBackup({
+      trades,
+      checkIns,
+      tradingPlan,
+      uid: auth.currentUser?.uid || user?.userId
+    });
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `the_intel_backup_${new Date().toISOString().split('T')[0]}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setTradeSuccessToast(`Exported full workspace backup (${trades.length} trades, ${checkIns.length} check-ins).`);
+    setTimeout(() => setTradeSuccessToast(null), 3500);
+  };
+
+  const handleImportFullBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const restored = parseWorkspaceBackup(text);
+      const mergedTrades = mergeTradesLists(restored.trades, trades);
+      setTrades(mergedTrades);
+      setCheckIns(restored.checkIns);
+      if (restored.tradingPlan) {
+        saveTradingPlan(restored.tradingPlan);
+      }
+      if (restored.macroState) {
+        await saveUserMacroState(restored.macroState, auth.currentUser?.uid || user?.userId);
+      }
+      window.dispatchEvent(new CustomEvent(TRADES_UPDATED_EVENT, { detail: { trades: mergedTrades } }));
+      setTradeSuccessToast(`Restored ${restored.trades.length} trades & ${restored.checkIns.length} check-ins from backup.`);
+      setTimeout(() => setTradeSuccessToast(null), 4000);
+    } catch (err: any) {
+      setTradeSuccessToast(err?.message || 'Failed to parse backup JSON file.');
+      setTimeout(() => setTradeSuccessToast(null), 4000);
+    }
+  };
+
   const handleExpressCheckIn = (preset: { label: string; score: number; sleep: number; hours: number; stress: number; urge: number }) => {
     triggerTactileFeedback('tap', soundEnabled, hapticsEnabled);
     const todayStr = new Date().toISOString().split('T')[0];
@@ -4020,7 +4139,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </span>
               </div>
               <p className="text-[9.5px] text-slate-400 leading-relaxed font-sans">
-                A verification email can also be sent via Firebase Auth. Click your verification link or enter the 6-digit vault handshake code below:
+                {auth.currentUser
+                  ? 'Click the verification link sent to your inbox by Firebase Auth, then tap Check Email Status below to unlock your encrypted workspace.'
+                  : 'Running in offline sandbox mode. Enter the local vault handshake code below to initialize your workspace.'}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -4051,7 +4172,7 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                         await setDoc(doc(db, 'users', pendingVerificationUser.uid), { isVerified: true }, { merge: true });
                         setAuthScreen('onboarding_quiz');
                       } else {
-                        setAuthError('Email link not clicked yet — click the Firebase email link or use your vault code above.');
+                        setAuthError('Email link not clicked yet — please open the verification email in your inbox and click the link first.');
                       }
                     } catch {
                       // ignore
@@ -4062,25 +4183,27 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                   Check Email Status
                 </button>
               </div>
-              <div className="bg-black/40 border border-brand-green/20 rounded-xl p-3 flex items-center justify-between">
-                <div>
-                  <span className="text-[8px] font-mono text-slate-500 uppercase tracking-wider block">Vault Handshake Code</span>
-                  <span className="text-sm font-semibold tracking-wider font-mono text-white">{verificationCode}</span>
+              {!auth.currentUser && (
+                <div className="bg-black/40 border border-brand-green/20 rounded-xl p-3 flex items-center justify-between">
+                  <div>
+                    <span className="text-[8px] font-mono text-slate-500 uppercase tracking-wider block">Offline Sandbox Handshake Code</span>
+                    <span className="text-sm font-semibold tracking-wider font-mono text-white">{verificationCode}</span>
+                  </div>
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      setVerificationInput(verificationCode);
+                      setSimulationLogs(logs => [
+                        `[${new Date().toLocaleTimeString()}] Vault handshake code applied.`,
+                        ...logs
+                      ]);
+                    }}
+                    className="bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/25 text-brand-green px-2 py-1 rounded-lg text-[9px] font-mono transition cursor-pointer"
+                  >
+                    Fill Code
+                  </button>
                 </div>
-                <button 
-                  type="button"
-                  onClick={() => {
-                    setVerificationInput(verificationCode);
-                    setSimulationLogs(logs => [
-                      `[${new Date().toLocaleTimeString()}] Vault handshake code applied.`,
-                      ...logs
-                    ]);
-                  }}
-                  className="bg-brand-green/10 hover:bg-brand-green/20 border border-brand-green/25 text-brand-green px-2 py-1 rounded-lg text-[9px] font-mono transition cursor-pointer"
-                >
-                  Fill Code
-                </button>
-              </div>
+              )}
             </div>
           </div>
 
@@ -6845,16 +6968,28 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                 </div>
                               </div>
                               
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-1.5">
                                 <span className={`font-mono text-xs font-bold ${isProfit ? 'text-[#22C55E]' : 'text-red-500'}`}>
                                   {isProfit ? '+' : ''}{formatCurrencySymbol()}{item.profitLoss}
                                 </span>
                                 <button
-                                  onClick={() => {
-                                    if (confirm("Remove this logged trade session from database?")) {
-                                      handleDeleteTrade(item.tradeId);
-                                    }
-                                  }}
+                                  type="button"
+                                  onClick={() => openEditTradeModal(item)}
+                                  className="text-slate-400 hover:text-brand-green cursor-pointer p-1 rounded-md hover:bg-white/5 transition"
+                                  title="Edit or record closed P&L"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmModal({
+                                      title: 'Delete Trade Entry',
+                                      message: `Remove ${item.asset} (${item.direction}) from your trade journal?`,
+                                      confirmLabel: 'Delete Trade',
+                                      onConfirm: () => handleDeleteTrade(item.tradeId)
+                                    })
+                                  }
                                   className="text-slate-500 hover:text-red-500 cursor-pointer p-1 rounded-md hover:bg-white/5 transition"
                                   title="Delete log"
                                 >
@@ -7142,17 +7277,28 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                                     </div>
                                   </div>
                                   
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-1.5">
                                     <span className={`font-mono text-xs font-bold ${isProfit ? 'text-[#22C55E]' : 'text-red-500'}`}>
                                       {isProfit ? '+' : ''}{formatCurrencySymbol()}{item.profitLoss}
                                     </span>
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        if (confirm("Remove this logged trade session from database?")) {
-                                          handleDeleteTrade(item.tradeId);
-                                        }
-                                      }}
+                                      onClick={() => openEditTradeModal(item)}
+                                      className="text-slate-400 hover:text-brand-green cursor-pointer p-1 rounded-md hover:bg-white/5 transition"
+                                      title="Edit or record closed P&L"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmModal({
+                                          title: 'Delete Trade Entry',
+                                          message: `Remove ${item.asset} (${item.direction}) from your trade journal?`,
+                                          confirmLabel: 'Delete Trade',
+                                          onConfirm: () => handleDeleteTrade(item.tradeId)
+                                        })
+                                      }
                                       className="text-slate-500 hover:text-red-500 cursor-pointer p-1 rounded-md hover:bg-white/5 transition"
                                       title="Delete log"
                                     >
@@ -9134,6 +9280,8 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
             appLockOnStart={appLockOnStart}
             setAppLockOnStart={setAppLockOnStart}
             triggerTactileFeedback={triggerTactileFeedback}
+            onExportFullBackup={handleExportFullBackup}
+            onImportFullBackup={handleImportFullBackup}
           />
         )}
       </div>
@@ -10331,18 +10479,48 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <div className="flex justify-between items-center text-[8.5px] font-mono text-slate-400">
                 <span>PATH: {mqlPlatform === 'mql5' ? 'MQL5/Experts/TheIntelShield.mq5' : 'MQL4/Experts/TheIntelShield.mq4'}</span>
                 <div className="flex items-center gap-3">
-                  <a
-                    href={mqlPlatform === 'mql5' ? '/TheIntelShield.mq5' : '/TheIntelShield.mq4'}
-                    download={mqlPlatform === 'mql5' ? 'TheIntelShield.mq5' : 'TheIntelShield.mq4'}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      let token = eaBridgeToken;
+                      if (!token && auth.currentUser) {
+                        const res = await fetchUserBridgeToken();
+                        if (res?.bridgeToken) {
+                          token = res.bridgeToken;
+                          setEaBridgeToken(token);
+                        }
+                      }
+                      const uid = auth.currentUser?.uid || user?.userId || 'u_guest';
+                      const code = mqlPlatform === 'mql5' ? getMql5Code(uid, token) : getMql4Code(uid, token);
+                      const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = mqlPlatform === 'mql5' ? 'TheIntelShield.mq5' : 'TheIntelShield.mq4';
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      URL.revokeObjectURL(url);
+                      setTradeSuccessToast(`Downloaded pre-configured ${mqlPlatform === 'mql5' ? '.mq5' : '.mq4'} EA!`);
+                      setTimeout(() => setTradeSuccessToast(null), 3500);
+                    }}
                     className="inline-flex items-center gap-1 text-emerald-400 font-bold underline hover:text-emerald-300 cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
                     <span>Download .{mqlPlatform === 'mql5' ? 'mq5' : 'mq4'}</span>
-                  </a>
+                  </button>
                   <button 
-                    onClick={() => {
-                      const uid = user?.userId || 'u_guest';
-                      const code = mqlPlatform === 'mql5' ? getMql5Code(uid) : getMql4Code(uid);
+                    onClick={async () => {
+                      let token = eaBridgeToken;
+                      if (!token && auth.currentUser) {
+                        const res = await fetchUserBridgeToken();
+                        if (res?.bridgeToken) {
+                          token = res.bridgeToken;
+                          setEaBridgeToken(token);
+                        }
+                      }
+                      const uid = auth.currentUser?.uid || user?.userId || 'u_guest';
+                      const code = mqlPlatform === 'mql5' ? getMql5Code(uid, token) : getMql4Code(uid, token);
                       navigator.clipboard.writeText(code);
                       setTradeSuccessToast("MQL guard script copied to clipboard!");
                       setTimeout(() => setTradeSuccessToast(null), 3500);
@@ -10354,7 +10532,9 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
                 </div>
               </div>
               <pre className="bg-black text-[8px] text-[#22C55E] font-mono p-3 rounded-xl border border-border-color max-h-48 overflow-y-auto select-all overflow-x-auto scrollbar-thin leading-normal text-left">
-                {mqlPlatform === 'mql5' ? getMql5Code(user?.userId || 'u_guest') : getMql4Code(user?.userId || 'u_guest')}
+                {mqlPlatform === 'mql5'
+                  ? getMql5Code(auth.currentUser?.uid || user?.userId || 'u_guest', eaBridgeToken)
+                  : getMql4Code(auth.currentUser?.uid || user?.userId || 'u_guest', eaBridgeToken)}
               </pre>
             </div>
 
@@ -10466,15 +10646,21 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
               <span className="text-[8.5px] font-mono text-slate-400 uppercase tracking-widest font-bold">Observations Log Feed</span>
               {sessionNotesList.length > 0 && (
                 <button
-                  onClick={() => {
-                    if (confirm("Are you sure you want to clear all session observations?")) {
-                      setSessionNotesList([]);
-                      setSimulationLogs(logs => [
-                        `[${new Date().toLocaleTimeString()}] All real-time session notes purged.`,
-                        ...logs
-                      ]);
-                    }
-                  }}
+                  type="button"
+                  onClick={() =>
+                    setConfirmModal({
+                      title: 'Clear Session Observations',
+                      message: 'Are you sure you want to clear all real-time session observations?',
+                      confirmLabel: 'Purge All Notes',
+                      onConfirm: () => {
+                        setSessionNotesList([]);
+                        setSimulationLogs(logs => [
+                          `[${new Date().toLocaleTimeString()}] All real-time session notes purged.`,
+                          ...logs
+                        ]);
+                      }
+                    })
+                  }
                   className="text-[8.5px] font-mono text-red-500 hover:text-red-400 underline flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-2.5 h-2.5" />
@@ -10640,12 +10826,178 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
           ⚡ Cheat Sheet
         </span>
       </button>
+
+      {/* Edit / Close Trade Outcome Modal */}
+      {editingTrade && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingTrade(null)}
+        >
+          <form
+            onSubmit={handleSaveEditedTrade}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#121622] border border-white/15 rounded-2xl max-w-md w-full p-5 space-y-4 text-left shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Edit / Close Setup — {editingTrade.asset} ({editingTrade.direction})
+                </h3>
+                <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                  Updates Journal P&amp;L, Position Sizer Equity &amp; Macro Attribution live.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTrade(null)}
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono uppercase text-slate-400 font-bold block">
+                  Realized P&amp;L ({formatCurrencySymbol()})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  required
+                  value={editTradeDraft.profitLoss}
+                  onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, profitLoss: e.target.value }))}
+                  className="w-full bg-dark-bg border border-border-color rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-brand-green"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono uppercase text-slate-400 font-bold block">
+                  Risk : Reward
+                </label>
+                <input
+                  type="text"
+                  value={editTradeDraft.riskReward}
+                  onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, riskReward: e.target.value }))}
+                  className="w-full bg-dark-bg border border-border-color rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-brand-green"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono uppercase text-slate-400 font-bold block">
+                  Emotion Before
+                </label>
+                <select
+                  value={editTradeDraft.emotionBefore}
+                  onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, emotionBefore: e.target.value as EmotionType }))}
+                  className="w-full bg-dark-bg border border-border-color rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-brand-green"
+                >
+                  {['Calm', 'Confident', 'Stressed', 'Fearful', 'Angry', 'Frustrated', 'Excited'].map((em) => (
+                    <option key={em} value={em}>{em}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono uppercase text-slate-400 font-bold block">
+                  Emotion After
+                </label>
+                <select
+                  value={editTradeDraft.emotionAfter}
+                  onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, emotionAfter: e.target.value as EmotionType }))}
+                  className="w-full bg-dark-bg border border-border-color rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-brand-green"
+                >
+                  {['Calm', 'Confident', 'Stressed', 'Fearful', 'Angry', 'Frustrated', 'Excited'].map((em) => (
+                    <option key={em} value={em}>{em}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={editTradeDraft.ruleFollowed}
+                onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, ruleFollowed: e.target.checked }))}
+                className="rounded border-white/20"
+              />
+              <span>Followed Trading Plan &amp; Macro Protocol rules</span>
+            </label>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-mono uppercase text-slate-400 font-bold block">
+                Execution Notes
+              </label>
+              <textarea
+                rows={3}
+                value={editTradeDraft.notes}
+                onChange={(e) => setEditTradeDraft((prev) => ({ ...prev, notes: e.target.value }))}
+                className="w-full bg-dark-bg border border-border-color rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-brand-green resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingTrade(null)}
+                className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-300 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-brand-green hover:bg-[#936dff] text-white text-xs font-bold cursor-pointer"
+              >
+                Save Outcome
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* In-App Confirmation Modal (Replaces native browser confirm()) */}
+      {confirmModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setConfirmModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#121622] border border-red-500/30 rounded-2xl max-w-sm w-full p-5 space-y-4 text-left shadow-2xl"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-white">{confirmModal.title}</h4>
+                <p className="text-xs text-slate-300 leading-relaxed">{confirmModal.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-300 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = confirmModal.onConfirm;
+                  setConfirmModal(null);
+                  fn();
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {confirmModal.confirmLabel || 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 // Production MQL5/MQL4 Shield EA Generators matching /public/TheIntelShield.mq5 & .mq4
-function getMql5Code(userId = "u_guest"): string {
+function getMql5Code(userId = "u_guest", bridgeToken = ""): string {
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   return `//+------------------------------------------------------------------+
 //|                                               TheIntelShield.mq5 |
@@ -10662,6 +11014,7 @@ CTrade intelTrade;
 
 input string ApiUrl             = "${origin}/api/lock-status";
 input string UserId             = "${userId}";
+input string BridgeToken        = "${bridgeToken}";
 input int    PollSeconds        = 3;
 input bool   CloseOpenPositions = true;
 input bool   DeletePendingOrders= true;
@@ -10691,7 +11044,8 @@ void CheckLockStatus()
    g_lastPoll = TimeCurrent();
    char post[], result[];
    string headers;
-   int res = WebRequest("GET", ApiUrl + "?userId=" + UserId, "", NULL, 3000, post, 0, result, headers);
+   string url = ApiUrl + "?userId=" + UserId + (StringLen(BridgeToken) > 0 ? "&token=" + BridgeToken : "");
+   int res = WebRequest("GET", url, "", NULL, 3000, post, 0, result, headers);
    if(res == -1) {
       Comment("Check WebRequest allowlist for: ", ApiUrl);
       return;
@@ -10731,7 +11085,7 @@ void ForceLockdown()
 }`;
 }
 
-function getMql4Code(userId = "u_guest"): string {
+function getMql4Code(userId = "u_guest", bridgeToken = ""): string {
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   return `//+------------------------------------------------------------------+
 //|                                               TheIntelShield.mq4 |
@@ -10745,6 +11099,7 @@ function getMql4Code(userId = "u_guest"): string {
 
 input string ApiUrl             = "${origin}/api/lock-status";
 input string UserId             = "${userId}";
+input string BridgeToken        = "${bridgeToken}";
 input int    PollSeconds        = 3;
 input bool   CloseOpenPositions = true;
 input bool   DeletePendingOrders= true;
@@ -10773,7 +11128,8 @@ void CheckLockStatus()
    g_lastPoll = TimeCurrent();
    char post[], result[];
    string headers;
-   int res = WebRequest("GET", ApiUrl + "?userId=" + UserId, "", NULL, 3000, post, 0, result, headers);
+   string url = ApiUrl + "?userId=" + UserId + (StringLen(BridgeToken) > 0 ? "&token=" + BridgeToken : "");
+   int res = WebRequest("GET", url, "", NULL, 3000, post, 0, result, headers);
    if(res == -1) return;
    string body = CharArrayToString(result);
    g_isLocked = (StringFind(body, "\\"locked\\":true") != -1);
