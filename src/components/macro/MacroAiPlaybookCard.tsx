@@ -25,7 +25,7 @@ import {
   FileText,
   Building2
 } from 'lucide-react';
-import { requestMacroAiIntel, getClientFallbackIntel } from '../../lib/macroAiService';
+import { requestMacroAiIntel } from '../../lib/macroAiService';
 import { MacroNewsEvent, MacroScoreBreakdown, SnapshotAnalysisResult } from '../../data/macroProtocolData';
 import { MacroAiMarkdownViewer } from './MacroAiMarkdownViewer';
 
@@ -205,11 +205,15 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'card' | 'editorial'>('card');
-  const [lastGeneratedEventId, setLastGeneratedEventId] = useState<string>('');
+  const [lastGeneratedSig, setLastGeneratedSig] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const payloadActual = 'effectiveActual' in analysis ? analysis.effectiveActual : event.actual;
+  const currentSig = `${event.id}|${payloadActual ?? 'null'}|${event.status}`;
 
   const fetchPlaybook = async () => {
     setIsLoading(true);
-    const payloadActual = 'effectiveActual' in analysis ? analysis.effectiveActual : event.actual;
+    setErrorMessage(null);
     const playbookPayload = {
       eventTitle: event.title,
       category: event.category,
@@ -226,28 +230,27 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
 
     try {
       const res = await requestMacroAiIntel('event_playbook', playbookPayload);
-      if (res && res.intel) {
+      if (res && res.success && res.intel) {
         setPlaybookIntel(res.intel);
-        setLastGeneratedEventId(event.id);
+        setLastGeneratedSig(currentSig);
       } else {
-        setPlaybookIntel(getClientFallbackIntel('event_playbook', playbookPayload));
-        setLastGeneratedEventId(event.id);
+        setPlaybookIntel('');
+        setErrorMessage(res?.error || 'Unable to generate AI playbook from backend.');
       }
-    } catch (e) {
-      console.warn('Macro AI playbook falling back to local model:', e);
-      setPlaybookIntel(getClientFallbackIntel('event_playbook', playbookPayload));
-      setLastGeneratedEventId(event.id);
+    } catch (e: any) {
+      setPlaybookIntel('');
+      setErrorMessage(e?.message || 'Network error generating AI playbook.');
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Re-fetch when selected event changes if previously generated
+  // Re-fetch when selected event or actual print changes if previously generated
   useEffect(() => {
-    if (playbookIntel && lastGeneratedEventId !== event.id) {
+    if (playbookIntel && lastGeneratedSig !== currentSig) {
       fetchPlaybook();
     }
-  }, [event.id]);
+  }, [currentSig]);
 
   const handleCopy = () => {
     if (!playbookIntel) return;
@@ -365,7 +368,7 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
         </div>
       </div>
 
-      {/* Loading State */}
+      {/* Loading / Error State */}
       {isLoading ? (
         <div className="py-12 text-center space-y-3">
           <div className="relative w-12 h-12 mx-auto">
@@ -376,6 +379,24 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
           <p className="text-[11px] text-slate-400 max-w-md mx-auto">
             Computing algorithmic stop-hunt phases, Fed reaction functions, and tactical execution targets for Gold, Tech Equities, DXY, and Treasuries.
           </p>
+        </div>
+      ) : errorMessage ? (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-2.5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-rose-300">Live AI Playbook Unavailable</p>
+              <p className="text-rose-200/90 leading-relaxed">{errorMessage}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={fetchPlaybook}
+            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry Generation</span>
+          </button>
         </div>
       ) : playbookIntel && isExpanded ? (
         <div className="space-y-4">

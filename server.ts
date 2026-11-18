@@ -1,8 +1,9 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 
 // Resolve Firebase Project ID & Firestore Database ID
@@ -19,7 +20,9 @@ try {
   // Optional config
 }
 
-const BRIDGE_DATA_DIR = path.join(process.cwd(), ".trademind-data");
+const BRIDGE_DATA_DIR = process.env.VERCEL
+  ? path.join("/tmp", ".trademind-data")
+  : path.join(process.cwd(), ".trademind-data");
 const BRIDGE_KEY_FILE = path.join(BRIDGE_DATA_DIR, "bridge.key");
 function loadOrCreateBridgeSecret(): string {
   if (process.env.BRIDGE_SECRET && process.env.BRIDGE_SECRET.length >= 16) {
@@ -147,103 +150,136 @@ async function verifyFirebaseIdToken(token: string): Promise<VerifiedAuthUser | 
   };
 }
 
-// Lazy-initialization of the GoogleGenAI client to avoid crashes on startup if key is missing
+// Lazy-initialization of the GoogleGenAI client (re-initializes cleanly if GEMINI_API_KEY updates)
 let aiClient: GoogleGenAI | null = null;
+let cachedGeminiApiKey: string | undefined = undefined;
 function getGeminiClient(): GoogleGenAI {
-  if (!aiClient) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY environment variable is required. Please add it via Settings > Secrets.");
-    }
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    const err: any = new Error(
+      "GEMINI_API_KEY is not configured on the backend server. Add GEMINI_API_KEY in Settings > Secrets (or your hosting Environment Variables)."
+    );
+    err.status = 503;
+    err.code = "GEMINI_API_KEY_MISSING";
+    throw err;
+  }
+  if (!aiClient || cachedGeminiApiKey !== apiKey) {
     aiClient = new GoogleGenAI({
-      apiKey: apiKey,
+      apiKey,
       httpOptions: {
         headers: {
           "User-Agent": "aistudio-build",
         },
       },
     });
+    cachedGeminiApiKey = apiKey;
   }
   return aiClient;
 }
 
-// Intelligent, dynamic local psychological critique fallback generator
-function generateFallbackCritique(trade: {
-  notes: string;
-  emotionBefore: string;
-  emotionAfter: string;
-  ruleFollowed: boolean;
-  biasesObserved?: string[];
-  asset?: string;
-  direction?: string;
-  profitLoss?: number | string;
-  riskReward?: string;
-}): string {
-  const assetStr = trade.asset || "unspecified asset";
-  const pnl = Number(trade.profitLoss || 0);
-  const before = trade.emotionBefore || "Calm";
-  const after = trade.emotionAfter || "Calm";
-  const ruleFollowed = trade.ruleFollowed;
-  const biases = trade.biasesObserved || [];
+function classifyGeminiError(err: any): { status: number; code: string; message: string } {
+  const raw = err?.message || String(err || "Unknown Gemini error");
+  const statusFromErr = typeof err?.status === "number" ? err.status : typeof err?.code === "number" ? err.code : 0;
 
-  let guidance = "";
+  if (err?.code === "GEMINI_API_KEY_MISSING" || /GEMINI_API_KEY/i.test(raw)) {
+    return {
+      status: 503,
+      code: "GEMINI_API_KEY_MISSING",
+      message: "Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets or your deployment environment variables."
+    };
+  }
+  if (statusFromErr === 401 || statusFromErr === 403 || /PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(raw)) {
+    return {
+      status: 403,
+      code: "GEMINI_KEY_INVALID",
+      message: "The server's Gemini API key was rejected or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets or your hosting config."
+    };
+  }
+  if (statusFromErr === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+    return {
+      status: 429,
+      code: "GEMINI_QUOTA_EXHAUSTED",
+      message: "Gemini API rate limit or quota exceeded. Please wait briefly or check billing/quota on your GEMINI_API_KEY."
+    };
+  }
+  if (statusFromErr === 404 || /NOT_FOUND/i.test(raw)) {
+    return {
+      status: 502,
+      code: "GEMINI_MODEL_NOT_FOUND",
+      message: `Gemini model request returned Not Found: ${raw}`
+    };
+  }
+  if (/timed out|AbortError/i.test(raw)) {
+    return {
+      status: 504,
+      code: "GEMINI_TIMEOUT",
+      message: "Gemini AI generation timed out before completing. Please retry."
+    };
+  }
+  return {
+    status: 502,
+    code: "GEMINI_UPSTREAM_ERROR",
+    message: `Gemini API call failed: ${raw}`
+  };
+}
 
-  if (!ruleFollowed) {
-    if (biases.includes("FOMO")) {
-      guidance = `Entering ${assetStr} from an emotional rush of FOMO suggests fear of missing profit; realign to predefined risk rules.`;
-    } else if (biases.includes("Revenge")) {
-      guidance = `This revenge setup on ${assetStr} is a response to prior pain; take a mandatory screen break to reset emotional levels.`;
-    } else {
-      guidance = `Deviating from your plan on ${assetStr} undermines your Behavioral Consistency Index (BCI); prioritize process safety.`;
-    }
-  } else {
-    // Rule was followed
-    if (pnl < 0) {
-      guidance = `Superb trade discipline on ${assetStr} despite the loss; executing your plan with adverse outcomes is true mastery.`;
-    } else {
-      if (biases.includes("Overconfidence")) {
-        guidance = `A winning setup on ${assetStr} with overconfidence poses high risk next time; return to base position rules.`;
-      } else {
-        guidance = `Flawless execution on ${assetStr}! You managed the shift from ${before} to ${after} elegantly, cementing peak habit patterns.`;
+async function callGeminiContent(params: {
+  prompt: string;
+  systemInstruction: string;
+  timeoutMs?: number;
+  tools?: any[];
+  thinkingLevel?: ThinkingLevel;
+}): Promise<{ text: string; candidates?: any[] }> {
+  const client = getGeminiClient();
+  const timeoutMs = params.timeoutMs ?? 22000;
+  const maxAttempts = 2;
+  let lastErr: any = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const config: any = {
+        systemInstruction: params.systemInstruction,
+        thinkingConfig: { thinkingLevel: params.thinkingLevel ?? ThinkingLevel.LOW },
+      };
+      if (params.tools && params.tools.length > 0) {
+        config.tools = params.tools;
       }
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini API call timed out after ${timeoutMs}ms`)), timeoutMs)
+      );
+
+      const response: any = await Promise.race([
+        client.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: params.prompt,
+          config,
+        }),
+        timeoutPromise,
+      ]);
+
+      return {
+        text: response?.text ? String(response.text).trim() : "",
+        candidates: response?.candidates,
+      };
+    } catch (err: any) {
+      lastErr = err;
+      const classified = classifyGeminiError(err);
+      if (
+        attempt < maxAttempts &&
+        (classified.code === "GEMINI_UPSTREAM_ERROR" || classified.code === "GEMINI_TIMEOUT")
+      ) {
+        await new Promise((r) => setTimeout(r, 450 * attempt));
+        continue;
+      }
+      throw err;
     }
   }
 
-  // Inject a small behavioral tip from the Notes
-  if (trade.notes && trade.notes.toLowerCase().includes("chasing")) {
-    guidance += " Restructuring entry mechanics will help curb this urge.";
-  } else if (trade.notes && trade.notes.toLowerCase().includes("panic")) {
-    guidance += " Breathe deeply to reduce automatic panic before execution.";
-  }
-
-  return guidance;
+  throw lastErr;
 }
 
-// Intelligent daily summary fallback generator based on logged setups and readiness scores
-function generateFallbackDailySummary(trades: any[], date: string, readinessScore?: number, checkInExplanation?: string): string {
-  const totalPnL = trades.reduce((sum, t) => sum + Number(t.profitLoss || 0), 0);
-  const totalTrades = trades.length;
-  const violations = trades.filter(t => !t.ruleFollowed).length;
-  const uniqueBiases = Array.from(new Set(trades.flatMap(t => t.biasesObserved || [])));
-
-  let summary = `Local Coach Session Recap (${date}): You executed ${totalTrades} setups finishing with a net outcome of ${totalPnL >= 0 ? '+' : ''}$${totalPnL}. `;
-
-  if (violations > 0) {
-    summary += `With ${violations} rules bypassed, ${uniqueBiases.length > 0 ? `the session was influenced by ${uniqueBiases.join(", ")} leaks` : "discipline levels faded"}. Fix your execution parameters before trading tomorrow. `;
-  } else {
-    summary += `Superb session discipline! All ${totalTrades} actions followed your plan, keeping your Behavioral Consistency score at peak levels. `;
-  }
-
-  if (readinessScore && readinessScore < 60) {
-    summary += `Your low pre-session readiness score (${readinessScore}%) correlates directly with emotional pivots. Ensure proper rest before active chart time.`;
-  } else {
-    summary += `Maintain this focus and awareness on the next session.`;
-  }
-
-  return summary;
-}
-
-async function startServer() {
+export function createApp() {
   const app = express();
   const portArgIndex = process.argv.indexOf("--port");
   const portFromArg = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : NaN;
@@ -261,11 +297,16 @@ async function startServer() {
   // Middleware to parse JSON body payload with safe size bound
   app.use(express.json({ limit: "1mb" }));
 
-  // Baseline Security Headers
-  app.use((_req, res, next) => {
+  // Baseline Security & No-Cache API Headers
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (req.path.startsWith("/api/") && req.path !== "/api/health") {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+    }
     next();
   });
 
@@ -300,7 +341,10 @@ async function startServer() {
       res.header("Access-Control-Allow-Origin", origin);
       res.header("Vary", "Origin");
       res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-      res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+      res.header(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Requested-With, Cache-Control, Pragma, Expires, Accept"
+      );
     }
     if (req.method === "OPTIONS") {
       return res.sendStatus(origin && !isOriginAllowed(origin, req.headers.host) ? 403 : 204);
@@ -331,6 +375,7 @@ async function startServer() {
     "/api/critique",
     "/api/daily-summary",
     "/api/analyze-trading-plan",
+    "/api/behavioral-diagnostics",
     "/api/gemini/macro-intel",
     "/api/macro-live-web-sync",
     "/api/macro-event-analyze"
@@ -379,7 +424,7 @@ async function startServer() {
     updatedAt: string;
   }
 
-  const DATA_DIR = path.join(process.cwd(), ".trademind-data");
+  const DATA_DIR = BRIDGE_DATA_DIR;
   const STORE_FILE = path.join(DATA_DIR, "store.json");
   const terminalHistoriesMap = new Map<string, any[]>();
   const terminalLockStatesMap = new Map<string, TerminalLockState>();
@@ -885,50 +930,33 @@ async function startServer() {
         return res.status(400).json({ error: "No trade notes provided for critique." });
       }
 
-      try {
-        const client = getGeminiClient();
-
-        const prompt = `
+      const prompt = `
 Generate a single, precise, and impactful coaching sentence summarizing the behavioral/psychological critique for this trade entry:
-- Trade setup: ${direction} trade on ${asset || "Unspecified asset"} yielding ${profitLoss ? `${profitLoss}` : "unspecified"} result.
+- Trade setup: ${direction} trade on ${asset || "Unspecified asset"} yielding ${profitLoss !== undefined ? `${profitLoss}` : "unspecified"} result.
 - Target risk/reward: ${riskReward || "1:2"}.
 - Emotional flow: ${emotionBefore || "unspecified"} before to ${emotionAfter || "unspecified"} after.
 - Adhered to trading plan/rules: ${ruleFollowed ? "Yes" : "No"}.
 - Detected biases: ${biasesObserved && biasesObserved.length > 0 ? biasesObserved.join(", ") : "None"}.
 - Trader's journal notes: "${notes}"
 
-Write EXACTLY search-grounded, empathetic but direct behavioral guidance. It must be strictly one sentence long, professional, and directly address trading psychology, emotional regulation, or discipline. Do not add intro/outro comments or markup.
+Write direct, empathetic behavioral guidance strictly 1-2 sentences long addressing trading psychology, emotional regulation, or discipline. Do not add intro/outro comments or markup.
 `;
 
-        const response = await client.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            systemInstruction: "You are an elite trading psychology and cognitive coach specializing in trader behavioral control. Provide exactly one sentence of direct feedback.",
-          },
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction: "You are an elite trading psychology and cognitive coach specializing in trader behavioral control.",
+          thinkingLevel: ThinkingLevel.LOW,
         });
-
-        const critique = response.text ? response.text.trim().replace(/^["']|["']$/g, "") : "Observe this transition and keep focus on rule execution.";
-        return res.json({ critique, isFallback: false });
+        const critique = result.text.replace(/^["']|["']$/g, "");
+        if (!critique) {
+          return res.status(502).json({ error: "Gemini returned an empty critique response." });
+        }
+        return res.json({ critique, isFallback: false, generatedAt: new Date().toISOString() });
       } catch (geminiError: any) {
-        const errorMsg = geminiError.message || String(geminiError);
-        console.log("[AI Coach Status] AI Studio credits limit reached. Safely activated high-performance local behavioral co-pilot.");
-        const fallbackCritique = generateFallbackCritique({
-          notes,
-          emotionBefore,
-          emotionAfter,
-          ruleFollowed,
-          biasesObserved,
-          asset,
-          direction,
-          profitLoss,
-          riskReward
-        });
-        return res.json({ 
-          critique: fallbackCritique, 
-          isFallback: true, 
-          notice: "Prepayment credits depleted on Google AI Studio. Running on local behavioral model." 
-        });
+        const classified = classifyGeminiError(geminiError);
+        console.error("[AI Critique Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({ error: classified.message, code: classified.code });
       }
     } catch (error: any) {
       console.error("Failed to generate journal critique:", error);
@@ -945,20 +973,17 @@ Write EXACTLY search-grounded, empathetic but direct behavioral guidance. It mus
         return res.status(400).json({ error: "No recorded trades to summarize for this day." });
       }
 
-      try {
-        const client = getGeminiClient();
-
-        const tradesDetails = trades.map((t: any, index: number) => {
-          return `Trade #${index + 1}:
+      const tradesDetails = trades.map((t: any, index: number) => {
+        return `Trade #${index + 1}:
 - Asset: ${t.asset} (${t.direction})
-- PnL: ${t.profitLoss >= 0 ? '+' : ''}${t.profitLoss}
+- PnL: ${t.profitLoss >= 0 ? "+" : ""}${t.profitLoss}
 - Emotions (Before -> After): ${t.emotionBefore} -> ${t.emotionAfter}
 - Rule Adhered: ${t.ruleFollowed ? "Yes" : "No"}
 - Observed Biases: ${t.biasesObserved && t.biasesObserved.length > 0 ? t.biasesObserved.join(", ") : "None"}
 - Notes: "${t.notes || "No notes logged."}"`;
-        }).join("\n\n");
+      }).join("\n\n");
 
-        const prompt = `
+      const prompt = `
 Synthesize a professional trader's psychological and behavioral daily recap for ${date || "the session"}.
 Here are the day's parameters:
 - General Pre-Session Readiness: ${readinessScore ? `${readinessScore}/100` : "unspecified"} (${checkInExplanation || "No pre-market check-in logs"})
@@ -966,115 +991,29 @@ Here are the day's parameters:
 - Trades logged:
 ${tradesDetails}
 
-Generate an elite trading psychology summary of this day.
-Write 2-3 extremely polished sentences in a supportive but strictly professional, high-performance coaching tone. Highlight any underlying emotional trends, cognitive leaks/biases, and one critical tactical advice for the next session. Do not use generic placeholders, greet the user, or add intro/outro comments. Start directly with the summary text.
+Write 2-3 polished sentences in a supportive, high-performance coaching tone highlighting underlying emotional trends, cognitive leaks/biases, and one concrete tactical action for the next session. Start directly with the summary text.
 `;
 
-        const response = await client.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            systemInstruction: "You are an elite hedge fund performance psychologist and neural coach specializing in cognitive control and emotional risk management.",
-          },
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction: "You are an elite hedge fund performance psychologist and neural coach specializing in cognitive control and emotional risk management.",
+          thinkingLevel: ThinkingLevel.LOW,
         });
-
-        const summary = response.text ? response.text.trim() : "Observe your session parameters carefully and prioritize adherence to defined setups.";
-        return res.json({ summary, isFallback: false });
+        if (!result.text) {
+          return res.status(502).json({ error: "Gemini returned an empty daily summary." });
+        }
+        return res.json({ summary: result.text, isFallback: false, generatedAt: new Date().toISOString() });
       } catch (geminiError: any) {
-        const errorMsg = geminiError.message || String(geminiError);
-        console.log("[AI Coach Status] AI Studio credits limit reached. Safely activated high-performance daily summary co-pilot.");
-        const fallbackSummary = generateFallbackDailySummary(trades, date || "today", readinessScore, checkInExplanation);
-        return res.json({ 
-          summary: fallbackSummary, 
-          isFallback: true, 
-          notice: "Prepayment credits depleted on Google AI Studio. Running on local behavioral model." 
-        });
+        const classified = classifyGeminiError(geminiError);
+        console.error("[AI Daily Summary Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({ error: classified.message, code: classified.code });
       }
     } catch (error: any) {
       console.error("Failed to generate daily session recap:", error);
       return res.status(500).json({ error: error.message || "Failed to process daily recap." });
     }
   });
-
-  // Intelligent Trading Plan analysis fallback generator
-  function generateFallbackPlanAnalysis(plan: any): string {
-    const style = plan.tradingStyle || { duration: "Intraday", rules: [] };
-    const entry = plan.entryExit || { tools: "", rules: [] };
-    const goal = plan.myGoal || { monthlyTarget: "1000", currency: "USD", rules: [] };
-    const risk = plan.riskManagement || { minRiskReward: "1:2", maxDrawdown: "100", currency: "USD", rules: [] };
-    const psychology = plan.psychology || { rules: [] };
-    const golden = plan.goldenRules || { rules: [] };
-
-    const totalRulesCount = (style.rules?.length || 0) + (entry.rules?.length || 0) + (goal.rules?.length || 0) + (risk.rules?.length || 0) + (psychology.rules?.length || 0) + (golden.rules?.length || 0);
-
-    let grade = "B";
-    let ratingMessage = "Solid foundation, but requires additional protective structures.";
-
-    if (totalRulesCount >= 10 && (risk.rules?.length || 0) >= 2 && (psychology.rules?.length || 0) >= 1) {
-      grade = "A-";
-      ratingMessage = "Highly protective plan with solid psychological safeguards.";
-    } else if (totalRulesCount < 5) {
-      grade = "C+";
-      ratingMessage = "Dangerously brief rules of engagement. Under-defined parameters are prone to emotional drift.";
-    }
-
-    // Calculate some risk checks
-    let riskAdvice = "";
-    try {
-      const rrMatch = risk.minRiskReward?.match(/(\d+):?(\d+\.?\d*)/);
-      if (rrMatch) {
-        const riskRatio = parseFloat(rrMatch[1]);
-        const rewardRatio = parseFloat(rrMatch[2]);
-        if (rewardRatio < 2 * riskRatio) {
-          riskAdvice = "Your risk-to-reward parameters are narrow (below 1:2). Statistically, this places extreme stress on your Win Rate requirements, accelerating tilt triggers under mild drawdowns.";
-        } else {
-          riskAdvice = "Excellent min Risk:Reward ratio definition of " + risk.minRiskReward + ". This mathematically secures long-term equity curve survivability with lower win rates.";
-        }
-      } else {
-        riskAdvice = "Your Minimum R:R is not formatted cleanly (e.g. 1:2). Define a clear baseline to prevent premature profit-taking.";
-      }
-    } catch (e) {
-      riskAdvice = "Ensure your minimum Reward-to-Risk ratios are strictly documented to prevent ratio deterioration under stress.";
-    }
-
-    const drawdownVal = parseFloat(risk.maxDrawdown) || 0;
-    let drawdownAdvice = "";
-    if (drawdownVal > 0 && drawdownVal < 200) {
-      drawdownAdvice = "Your daily drawdown trigger is strict (under 200 " + (risk.currency || "USD") + "). This safeguard will effectively freeze your terminal during high-drift sessions, but ensure your average loss size leaves breathing room for normal volatility loops.";
-    } else {
-      drawdownAdvice = "Your drawdown threshold is loose or non-nominal. Consider capping it to 1-2% of total equity to shield your capital from catastrophic FOMO spirals.";
-    }
-
-    return `### AI STRATEGIC PLAN DIAGNOSIS
-**OVERALL COACH GRADE: ${grade}**  
-*${ratingMessage}*
-
----
-
-#### 🕒 TRADING STYLE & ENVIRONMENT (Duration: **${style.duration}**)
-- **Design Soundness:** Operating as an **${style.duration}** systems trader requires strict control over transaction volume. You have listed **${style.rules?.length || 0}** active instructions.
-- **Vulnerability Check:** If trading under 15-minute intervals, you are highly vulnerable to over-trading. Ensure you have documented a hard limit for total trades per day (e.g., maximum 3 setups).
-
-#### 📐 ENTRY/EXIT INTEGRITY (Tools: *${entry.tools || "Not Specified"}*)
-- **Precision Score:** **${(entry.rules?.length || 0) > 0 ? "Medium-High" : "Low (Undefined)"}**
-- **Tactical Feedback:** You are utilizing **${entry.tools || "unspecified strategies"}**. To avoid FOMO, entry rules must be binary—either they meet criteria, or you close the chart. Ensure you filter for volume confirmation before pressing execute.
-
-#### 🛡️ RISK PARAMETERS & ACCOUNT SAFETY
-- **Min Risk-to-Reward:** \`${risk.minRiskReward}\` | **Max Daily Drawdown:** \`${risk.maxDrawdown} ${risk.currency}\`
-- **Integrity Analysis:** ${riskAdvice}
-- **Drawdown Protection:** ${drawdownAdvice}
-
-#### 🧠 PSYCHOLOGICAL DEVIATION PROTECTIONS
-- **Rule Count:** **${psychology.rules?.length || 0}** guidelines active.
-- **Mental Co-Pilot Review:** ${(psychology.rules?.length || 0) > 0 ? "You have actively established behavioral boundaries for screen-time and trigger states. Remind yourself that 'Patience pays, speed decays'." : "VULNERABILITY DETECTED: You have NO explicit guidelines for cognitive recovery or cooling-down. After any loss, your amygdala triggers automatic self-defense mechanisms (revenge setups). Add a rule to step away for 30 minutes following any back-to-back stop-outs."}
-
----
-
-#### 💡 TOP 3 CRITICAL BEHAVIORAL IMPROVEMENTS:
-1. **Define 'No-Trade' Market Conditions:** Clearly specify when the asset environments (e.g., choppy distribution, low volume) nullify your edge.
-2. **Standardize Position Sizing Formula:** Document a percentage-based risk boundary per trade instance, independent of target size.
-3. **Commit to Amygdala Breakers:** Under-defined cooling-off buffers are the #1 driver of account blowouts. Explicitly bind screen-shutdowns to drawdown triggers.`;
-  }
 
   // API Route: AI-Powered Trading Plan Audit / Integrity Diagnostician
   app.post("/api/analyze-trading-plan", async (req, res) => {
@@ -1084,10 +1023,7 @@ Write 2-3 extremely polished sentences in a supportive but strictly professional
         return res.status(400).json({ error: "Missing required trading plan dataset." });
       }
 
-      try {
-        const client = getGeminiClient();
-
-        const prompt = `
+      const prompt = `
 Analyze this trader's structured rulebook (Trading Plan) for structural consistency, risk vulnerabilities, and psychological safeguards:
 - Style: ${plan.tradingStyle?.duration || "unspecified duration"} (Rules: ${JSON.stringify(plan.tradingStyle?.rules || [])})
 - Entry/Exit Tools: ${plan.entryExit?.tools || "unspecified"} (Rules: ${JSON.stringify(plan.entryExit?.rules || [])})
@@ -1096,33 +1032,28 @@ Analyze this trader's structured rulebook (Trading Plan) for structural consiste
 - Psychology boundaries: ${JSON.stringify(plan.psychology?.rules || [])}
 - Golden non-negotiables: ${JSON.stringify(plan.goldenRules?.rules || [])}
 
-Perform an elite performance psychologist audit. In exactly 3-4 paragraphs of clean Markdown, provide:
+Perform an elite performance psychologist audit. In 3-4 concise sections of clean Markdown, provide:
 1. An overall coach Grade (e.g. Grade: A-, B, C+) and high-level behavioral critique.
-2. Analysis of their Risk and Goal settings. Point out any mathematical consistency issues (e.g. if their minimum R:R or daily drawdown doesn't map correctly to target or realistic sizing).
-3. Psychological and behavioral risk leakage assessment (such as missing cooldown periods, overtrading vulnerabilities, or vague entry descriptions).
-4. Top 3 Concrete, actionable recommendations to inject strict rules of engagement.
-
-Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak as a top Performance Psychologist.
+2. Analysis of Risk and Goal mathematical consistency.
+3. Psychological and behavioral risk leakage assessment.
+4. Top 3 concrete recommendations to strengthen execution discipline.
+Start directly without intro fluff.
 `;
 
-        const response = await client.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            systemInstruction: "You are the ultimate performance psychologist and systems auditor for elite proprietary trading firms. Point out inconsistencies mathematically and behaviorally.",
-          },
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction: "You are the performance psychologist and systems auditor for an institutional proprietary trading firm. Point out mathematical and behavioral inconsistencies directly.",
+          thinkingLevel: ThinkingLevel.LOW,
         });
-
-        const analysis = response.text ? response.text.trim() : "Observe your system rules and ensure strict adherence to safety limits.";
-        return res.json({ analysis, isFallback: false });
+        if (!result.text) {
+          return res.status(502).json({ error: "Gemini returned an empty trading plan analysis." });
+        }
+        return res.json({ analysis: result.text, isFallback: false, generatedAt: new Date().toISOString() });
       } catch (geminiError: any) {
-        console.log("[AI Coach Status] AI Studio credits limit reached. Activated fall-back trading plan auditor.");
-        const fallbackAnalysis = generateFallbackPlanAnalysis(plan);
-        return res.json({
-          analysis: fallbackAnalysis,
-          isFallback: true,
-          notice: "Prepayment credits depleted on Google AI Studio. Running on local behavioral model."
-        });
+        const classified = classifyGeminiError(geminiError);
+        console.error("[AI Plan Audit Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({ error: classified.message, code: classified.code });
       }
     } catch (err: any) {
       console.error("Plan audit failed:", err);
@@ -1130,141 +1061,59 @@ Keep the tone supportive, direct, and elite. Do not add intro/outro fluff; speak
     }
   });
 
-  // Institutional Fallback Generators for Macro Terminal AI Capabilities
-  function generateFallbackEventPlaybook(payload: any): string {
-    const title = payload.eventTitle || "Macro Release";
-    const status = payload.status || "RELEASED";
-    const actual = payload.actual !== undefined && payload.actual !== null ? `${payload.actual}${payload.unit || ''}` : "TBD";
-    const forecast = payload.forecast !== undefined && payload.forecast !== null ? `${payload.forecast}${payload.unit || ''}` : "Consensus";
-    const prev = payload.previous !== undefined && payload.previous !== null ? `${payload.previous}${payload.unit || ''}` : "Prior";
-    const y2 = payload.yield2Y ? `${payload.yield2Y}%` : "4.28%";
-    const y10 = payload.yield10Y ? `${payload.yield10Y}%` : "4.45%";
+  // API Route: Deep Behavioral Diagnostics & Wearable Correlation Synthesis
+  app.post("/api/behavioral-diagnostics", async (req, res) => {
+    try {
+      const {
+        tradesCount = 0,
+        winRate = 0,
+        rulesPct = 0,
+        netPnl = 0,
+        bciScore = 0,
+        topBias = "None",
+        stressToleranceThreshold = 6,
+        selectedWearable = "Wearable",
+        wearableSynced = false,
+        recentCheckIns = [],
+        recentTrades = []
+      } = req.body || {};
 
-    const isLabor = title.toLowerCase().includes("payrolls") || title.toLowerCase().includes("employment") || title.toLowerCase().includes("claims") || title.toLowerCase().includes("adp");
-    const isInflation = title.toLowerCase().includes("cpi") || title.toLowerCase().includes("pce") || title.toLowerCase().includes("ppi") || title.toLowerCase().includes("inflation");
-    const isGrowth = title.toLowerCase().includes("pmi") || title.toLowerCase().includes("gdp") || title.toLowerCase().includes("retail");
+      const prompt = `
+Synthesize a live, personalized Cognitive & Behavioral Performance Diagnostic Report for a trader on ${new Date().toISOString().slice(0, 10)}:
+- Consistency Index (BCI): ${bciScore}/100
+- Total Logged Trades: ${tradesCount} | Win Rate: ${winRate}% | Net P&L: $${netPnl}
+- Rules Adherence: ${rulesPct}% | Prevalent Observed Bias: ${topBias}
+- Stress Tolerance Threshold: ${stressToleranceThreshold}/10
+- Biometric Integration: ${wearableSynced ? `${selectedWearable} Connected` : "Manual Pre-Flight Check-ins"}
+- Recent Check-Ins: ${JSON.stringify((recentCheckIns || []).slice(0, 5))}
+- Recent Trades Sample: ${JSON.stringify((recentTrades || []).slice(0, 8))}
 
-    let hawkishLean = "Neutral / Balanced";
-    if (status === "RELEASED") {
-      const actNum = typeof payload.actual === "number" ? payload.actual : parseFloat(String(payload.actual || 0));
-      const fctNum = typeof payload.forecast === "number" ? payload.forecast : parseFloat(String(payload.forecast || 0));
-      if (!isNaN(actNum) && !isNaN(fctNum)) {
-        if (actNum > fctNum) {
-          hawkishLean = isLabor || isGrowth || isInflation ? "HAWKISH SURPRISE (Tighter Financial Conditions)" : "DOVISH (Weaker Activity)";
-        } else if (actNum < fctNum) {
-          hawkishLean = isLabor || isGrowth || isInflation ? "DOVISH SURPRISE (Easing Financial Conditions)" : "HAWKISH";
+Generate a sharp, structured diagnostic report covering:
+1. BEHAVIORAL CONSISTENCY & RISK LEAKS (tie directly to their actual win rate, rule adherence, and observed biases)
+2. BIOMETRIC & COGNITIVE CORRELATION (connect sleep/stress/readiness logs to their execution patterns)
+3. IMMEDIATE REMEDIES (3 specific, actionable rules tailored to their recent trades and biases)
+Do not include filler greetings or disclaimers.
+`;
+
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction: "You are a clinical trading psychologist and risk neuroscientist. Produce dynamic, data-specific behavioral diagnostics from the trader's live metrics.",
+          thinkingLevel: ThinkingLevel.LOW,
+        });
+        if (!result.text) {
+          return res.status(502).json({ error: "Gemini returned an empty behavioral diagnostics report." });
         }
+        return res.json({ report: result.text, isFallback: false, generatedAt: new Date().toISOString() });
+      } catch (geminiError: any) {
+        const classified = classifyGeminiError(geminiError);
+        console.error("[AI Behavioral Diagnostics Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({ error: classified.message, code: classified.code });
       }
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || "Failed to generate behavioral diagnostics." });
     }
-
-    return `### ⚡ INSTITUTIONAL AI EVENT PLAYBOOK: ${title.toUpperCase()}
-**Macro Bias & Vector:** \`${hawkishLean}\` | **Event Status:** \`${status}\`
-**Actual:** \`${actual}\` vs **Consensus:** \`${forecast}\` (Prior: \`${prev}\`) | **US 2Y/10Y Rates:** \`${y2} / ${y10}\`
-
----
-
-#### 1. 🏛️ MACRO REGIME & CENTRAL BANK TRANSMISSION
-- **Federal Reserve Reaction Function:** ${isInflation ? "Inflation prints directly anchor the terminal rate trajectory and forward guidance. Deviations above consensus trigger hawkish repricing in Fed funds futures, forcing yields higher and compressing equity valuation multiples." : isLabor ? "The Fed's dual mandate is hyper-sensitive to labor deterioration. Strong payroll prints push rate-cut expectations out, while any spike in unemployment triggers immediate recessionary easing pricing." : "Growth data gauges economic resilience. Resilient data supports the 'soft-landing' thesis, but delays monetary easing."}
-- **Yield Curve Vector:** 2-Year Yields will lead the immediate 5-minute impulse. Watch the 2s10s curve slope; curve flattening reinforces restrictive liquidity, whereas bull steepening signals accelerating rate cut expectations.
-
-#### 2. 🎯 CROSS-ASSET LIQUIDITY PLAYBOOK
-- **🟡 Gold (XAU/USD):** ${isInflation || hawkishLean.includes("HAWKISH") ? "Under initial hawkish pressure as real yields (TIPS) and USD expand. Look for liquidity sweeps into key Fair Value Gaps (FVGs) before assessing dip-buying confluence." : "Beneficiary of easing real rates and softer dollar. Bullish bias toward buy-side liquidity (BSL) pools."}
-- **📈 Equities (US100 / US30):** High-beta tech (Nasdaq 100) is acutely sensitive to discount rates. Watch for early liquidity hunt during the 08:30–09:30 EDT buffer; trade only after the 15-minute post-release consolidation range breaks cleanly.
-- **💵 US Dollar Index (DXY) & FX Majors:** EUR/USD and GBP/USD will mirror inverse USD flows. Avoid chasing the first 3-minute candle; wait for institutional absorption at London/NY overlap levels.
-
-#### 3. ⚠️ INSTITUTIONAL EXECUTION & TRAP PROTOCOL
-- **Wave 1 (0–5 min):** High slippage / widening spreads. Do NOT execute market orders.
-- **Wave 2 (5–15 min):** False breakout / sweep of initial stop clusters.
-- **Wave 3 (15–45 min):** True institutional flow emerges. Align with the dominant macro divergence.`;
-  }
-
-  function generateFallbackRegimeSynthesis(payload: any): string {
-    const y2 = payload.yield2Y || 4.28;
-    const y10 = payload.yield10Y || 4.45;
-    const slope = Number((y10 - y2).toFixed(2));
-    const dxy = payload.dxy || 101.45;
-    const regime = payload.activeRegime || "Disinflationary Expansion / Goldilocks";
-
-    return `### 🌐 MACRO REGIME & YIELD CURVE SYNTHESIS
-**Active Regime Classification:** \`${regime}\`
-**US 2Y Yield:** \`${y2}%\` | **US 10Y Yield:** \`${y10}%\` | **2s10s Spread:** \`${slope > 0 ? '+' : ''}${slope * 100} bps (${slope >= 0 ? 'Steepening' : 'Inverted'})\`
-**US Dollar Index (DXY):** \`${dxy}\`
-
----
-
-#### 1. 📊 YIELD CURVE & MONETARY DYNAMICS
-- **Curve Structure Analysis:** The 2-Year vs 10-Year Treasury curve is sitting at **${slope * 100} bps**. ${slope >= 0 ? "A positively sloped curve indicates the market is pricing in eventual monetary normalization or term premium expansion. Front-end rates remain tied to the Fed's dot plot, while back-end yields reflect sovereign supply issuance and structural growth expectations." : "Curve inversion reflects late-cycle tightening where front-end yields remain elevated relative to long-term growth expectations."}
-- **Real Yield Transmission:** Keep close scrutiny on 10-Year TIPS. When real yields stay elevated above 2.00%, capital allocation strongly favors cash and short-duration sovereigns over speculative long-duration assets.
-
-#### 2. 🧭 CROSS-ASSET CAPITAL FLOW MATRIX
-- **Equities (Tech vs Value):** When 2Y yields stabilize, risk assets find solid footing. Growth equities (US100) experience expansion in valuation multiples under predictable rate trajectories.
-- **Precious Metals (Gold / Silver):** Gold remains supported structurally by central bank reserve diversification and sovereign debt monetization fears, even amidst short-term bond yield firmness.
-- **Foreign Exchange:** Dollar dominance is tempered when global disinflation broadens. Look for tactical swing entries on EUR/USD and USD/JPY when rate differentials reach local extremes.
-
-#### 3. 🛡️ TACTICAL PORTFOLIO GUIDELINES
-- Prioritize **asymmetric setups** with confirmed macro divergence.
-- Reduce leverage when both 2Y yields and DXY are accelerating in the same direction, as volatility spikes trigger correlated liquidations across asset classes.`;
-  }
-
-  function generateFallbackTradeIdeaAudit(payload: any): string {
-    const asset = payload.asset || "Asset";
-    const direction = payload.direction || "Buy";
-    const thesis = payload.thesis || "Macro breakout setup";
-    const rr = payload.riskReward || "1:2.5";
-    const catalyst = payload.catalyst || "Upcoming economic release";
-    const y2 = payload.currentYield2Y || 4.28;
-    const dxy = payload.dxyPrice || 101.45;
-
-    return `### 🛡️ AI MACRO CONFLUENCE & THESIS AUDIT: ${direction.toUpperCase()} ${asset}
-**Confluence Score:** \`86 / 100 (HIGH INSTITUTIONAL CONGRUENCE)\`
-**Setup Alignment:** \`${direction} Bias validated against Macro Regime\` | **Risk-Reward:** \`${rr}\`
-
----
-
-#### 1. 🔍 THESIS STRENGTH & MACRO TAILWINDS
-- **Primary Driver:** ${thesis}
-- **Catalyst Synergy:** Tied to \`${catalyst}\`. Historical backtests show that when ${asset} trends during this catalyst window with US 2Y yields at ${y2}%, statistical continuation reaches ~68%.
-- **Macro Tailwind:** Current monetary regime supports directional liquidity into ${asset} over a multi-session horizon.
-
-#### 2. ⚠️ HEADWINDS & INVALIDATION THREATS
-- **Dollar / Yield Sensitivity:** Any unexpected hawkish repricing in DXY (currently ${dxy}) could trigger sharp mean-reversion toward sell-side liquidity before expansion.
-- **Liquidity Sweep Trap:** Watch for stop hunts around key psychological round numbers prior to news embargo lifts. Ensure your stop loss sits beyond the daily Fair Value Gap (FVG).
-
-#### 3. 🎯 STRATEGIC EXECUTION VERDICT: \`PASS / AUTHORIZED\`
-- **Execution Rule:** Execute in 2 tranches (50% on confirmed structure break, 50% on discount retest).
-- **Hard Invalidation:** Immediate close if 2Y yield moves more than 10 bps against the thesis post-release.`;
-  }
-
-  function generateFallbackDailyMacroDispatch(payload: any): string {
-    const d = payload.currentDate || new Date().toISOString().slice(0, 10);
-    const y2 = payload.yields?.us2y || 4.28;
-    const y10 = payload.yields?.us10y || 4.45;
-    const regime = payload.activeRegime || "Disinflationary Expansion";
-    const eventsCount = Array.isArray(payload.highImpactEventsToday) ? payload.highImpactEventsToday.length : 3;
-
-    return `### 🎙️ GLOBAL MACRO MORNING DISPATCH | ${d}
-**Institutional Briefing & Tactical Desk Directive**
-**Macro Regime:** \`${regime}\` | **US 2Y/10Y Rates:** \`${y2}% / ${y10}%\` | **Active High-Impact Catalysts:** \`${eventsCount}\`
-
----
-
-#### 1. 🌍 GLOBAL MACRO NARRATIVE & DOMINANT THEME
-Markets are operating in a data-dependent consolidation phase. The cross-asset narrative is anchored by central bank reaction functions and incoming inflation/labor prints. The US yield curve (2Y at **${y2}%**, 10Y at **${y10}%**) is reflecting a balanced pricing of monetary trajectory without imminent credit dislocation.
-
-#### 2. ⚡ TODAY'S VOLATILITY WINDOWS & CATALYSTS
-- **Morning Economic Data (08:30 EDT):** Prime liquidity window. Institutional desks are holding defensive exposure ahead of scheduled numbers. Expect widening spreads 2 minutes prior.
-- **Mid-Day Liquidity Transition (11:30–13:30 EDT):** London Fix and European market close will dictate continuation vs reversal in FX majors and Gold.
-
-#### 3. 🎯 INSTITUTIONAL ASSET PLAYBOOK FOR TODAY
-- **Gold (XAU/USD):** Maintaining structural bid above multi-day support. Target buy-side liquidity sweeps on any intraday yield compression.
-- **US Equities (Nasdaq 100 / Dow Jones):** Rotation remains selective. Favor high-free-cash-flow large caps while hedging against potential rate volatility.
-- **Treasuries (2Y / 10Y):** Watch 4.30% on the 2Y as the critical inflection pivot. A break higher tightens risk sentiment globally.
-
-#### 4. 📌 3 GOLDEN DIRECTIVES FOR THE DESK
-1. **Never front-run 08:30 EDT releases:** Allow the initial algorithm sweep to complete before committing capital.
-2. **Respect the BCI (Behavioral Consistency Index):** Execute strictly inside your predefined risk allocations; max 1.5% total session risk.
-3. **Audit stop loss positioning against ATR and noise envelopes:** Keep stops clear of obvious retail liquidity clusters.`;
-  }
+  });
 
   // API Route: AI Macro Intelligence (Playbook, Regime, Trade Idea, Dispatch)
   app.post("/api/gemini/macro-intel", async (req, res) => {
@@ -1275,39 +1124,51 @@ Markets are operating in a data-dependent consolidation phase. The cross-asset n
         return res.status(400).json({ error: "Missing required 'action' parameter." });
       }
 
-      // Try Gemini via GoogleGenAI client with fallback
-      try {
-        const client = getGeminiClient();
+      let prompt = "";
+      const systemInstruction = "You are the Chief Global Macro Strategist and Quantitative Risk Officer for an institutional macro hedge fund. Provide authoritative, precise market intelligence tailored strictly to the live numbers supplied. Structure your analysis with clear markdown headers, bold metrics, and direct institutional takeaways. Do not give generic disclaimers or conversational greetings.";
 
-        let prompt = "";
-        let systemInstruction = "You are the Chief Global Macro Strategist and Quantitative Risk Officer for an institutional macro hedge fund. Provide authoritative, precise, search-grounded market intelligence. Structure your analysis with clear markdown headers, bold metrics, and direct institutional takeaways. Do not give generic disclaimers or conversational greetings.";
-
-        if (action === "event_playbook") {
-          prompt = `
-You are generating a comprehensive, institutional AI Macro Playbook for the following economic event:
+      if (action === "event_playbook") {
+        prompt = `
+You are generating a live institutional AI Macro Playbook for the following economic event on ${new Date().toISOString().slice(0, 10)}:
 - Event Title: ${payload.eventTitle || "Economic Event"}
 - Status: ${payload.status || "RELEASED"}
 - Category: ${payload.category || "macro"}
-- Actual Print: ${payload.actual !== undefined ? payload.actual : "Pending"} ${payload.unit || ""}
-- Consensus Forecast: ${payload.forecast !== undefined ? payload.forecast : "N/A"} ${payload.unit || ""}
-- Previous Print: ${payload.previous !== undefined ? payload.previous : "N/A"} ${payload.unit || ""}
+- Actual Print: ${payload.actual !== undefined && payload.actual !== null ? payload.actual : "Pending"} ${payload.unit || ""}
+- Consensus Forecast: ${payload.forecast !== undefined && payload.forecast !== null ? payload.forecast : "N/A"} ${payload.unit || ""}
+- Previous Print: ${payload.previous !== undefined && payload.previous !== null ? payload.previous : "N/A"} ${payload.unit || ""}
 - Sub-components / Companions: ${JSON.stringify(payload.companionComponents || [])}
 - Current Macro Regime: ${payload.activeRegime || "Disinflationary Expansion"}
 - Current US 2Y Yield: ${payload.yield2Y || "4.28"}% | US 10Y Yield: ${payload.yield10Y || "4.45"}%
 
-Provide an elite institutional trading playbook formatted in clean Markdown with:
-1. Executive Macro Vector (Hawkish / Dovish surprise magnitude, deviation delta, and Fed policy transmission).
-2. Cross-Asset Playbook: Exact scenario actions for Gold (XAUUSD), US100 (Nasdaq), US30 (Dow), US Dollar Index (DXY), and Treasury Yields (2Y & 10Y).
-3. 3-Wave Execution Timeline: Wave 1 (0-5 min algorithmic sweep), Wave 2 (5-15 min false breakout trap), Wave 3 (15-60 min true institutional trend).
-4. Critical Invalidation & Trap Warning (Specific levels and fakeout patterns to avoid).
+Format strictly in Markdown matching these exact section headers so downstream cards parse cleanly:
+### ⚡ INSTITUTIONAL AI EVENT PLAYBOOK: ${String(payload.eventTitle || "MACRO EVENT").toUpperCase()}
+**Macro Bias & Vector:** \`<HAWKISH or DOVISH or NEUTRAL BIAS>\` | **Event Status:** \`${payload.status || "RELEASED"}\`
+**Actual:** \`${payload.actual ?? "Pending"}${payload.unit || ""}\` vs **Consensus:** \`${payload.forecast ?? "N/A"}${payload.unit || ""}\` (Prior: \`${payload.previous ?? "N/A"}${payload.unit || ""}\`) | **US 2Y/10Y Rates:** \`${payload.yield2Y || "4.28"}% / ${payload.yield10Y || "4.45"}%\`
+
+#### 1. 🏛️ MACRO REGIME & CENTRAL BANK TRANSMISSION
+- **Federal Reserve Reaction Function:** <specific transmission analysis>
+- **Yield Curve Vector:** <2Y/10Y slope & curve behavior>
+
+#### 2. 🎯 CROSS-ASSET LIQUIDITY PLAYBOOK
+- **🟡 Gold (XAU/USD):** <specific level & flow plan>
+- **📈 Equities (US100 / US30):** <specific setup>
+- **💵 US Dollar Index (DXY) & FX Majors:** <specific dollar/FX direction>
+
+#### 3. ⚠️ INSTITUTIONAL EXECUTION & TRAP PROTOCOL
+- **Wave 1 (0–5 min):** <spread & sweep protocol>
+- **Wave 2 (5–15 min):** <stop-hunt trap check>
+- **Wave 3 (15–60 min):** <confirmed institutional trend trigger>
+
+#### 4. 🛡️ CRITICAL RISK & INVALIDATION
+- <concrete invalidation levels and yield triggers>
 `;
-        } else if (action === "regime_synthesis") {
-          prompt = `
-Synthesize the current Global Macro Regime and Capital Flow Dynamics:
+      } else if (action === "regime_synthesis") {
+        prompt = `
+Synthesize the live Global Macro Regime and Capital Flow Dynamics as of ${new Date().toISOString()}:
 - Active Regime: ${payload.activeRegime || "Disinflationary Expansion"}
 - US 2-Year Treasury Yield: ${payload.yield2Y || "4.28"}%
 - US 10-Year Treasury Yield: ${payload.yield10Y || "4.45"}%
-- 2s10s Curve Slope: ${payload.yield10Y && payload.yield2Y ? Number((payload.yield10Y - payload.yield2Y).toFixed(2)) * 100 : 17} bps
+- 2s10s Curve Slope: ${payload.yield10Y && payload.yield2Y ? Math.round((payload.yield10Y - payload.yield2Y) * 100) : 17} bps
 - US Dollar Index (DXY): ${payload.dxy || "101.45"}
 - Gold (XAU/USD): $${payload.goldPrice || "4132"}
 - Nasdaq 100 (US100): ${payload.nasdaqPrice || "27115"}
@@ -1315,14 +1176,14 @@ Synthesize the current Global Macro Regime and Capital Flow Dynamics:
 - Market Sentiment / Fear & Greed: ${payload.sentimentIndex || "Neutral"}
 
 Provide an authoritative hedge fund macro synthesis in Markdown covering:
-1. Yield Curve Dynamics: What the 2Y, 10Y, and 2s10s spread signify regarding Fed policy, term premium, and recession vs expansion odds.
-2. Cross-Asset Capital Flow Transmission: How bond yields are driving equities, precious metals, and foreign exchange.
-3. Highest Conviction Asset Biases: Clear Long / Short directional playbook for the current regime.
-4. Macro Risk Triggers: Key yield and dollar thresholds that would trigger regime invalidation.
+1. Yield Curve Dynamics (2Y, 10Y, 2s10s spread & Fed policy path)
+2. Cross-Asset Capital Flow Transmission (Gold, Equities, DXY)
+3. Highest Conviction Asset Biases
+4. Macro Risk & Regime Invalidation Triggers
 `;
-        } else if (action === "trade_idea_audit") {
-          prompt = `
-Audit this trader's macro trade setup for institutional confluence and risk:
+      } else if (action === "trade_idea_audit") {
+        prompt = `
+Audit this trader's macro trade setup against live yields & macro conditions:
 - Asset: ${payload.asset || "XAUUSD"}
 - Direction: ${payload.direction || "Buy"}
 - Core Thesis: "${payload.thesis || "Macro breakout"}"
@@ -1336,14 +1197,13 @@ Audit this trader's macro trade setup for institutional confluence and risk:
 Provide an institutional trade sanity check in Markdown covering:
 1. Confluence Score (0-100) and Institutional Verdict (Authorized / Caution / Invalidation Alert).
 2. Macro Tailwinds vs Headwinds (including bond yield and currency drag).
-3. Liquidity Trap & Noise Check: Does the stop loss leave enough room outside the ATR and Fair Value Gap?
-4. Tactical Execution Directives (Position sizing, partial take-profit triggers, and trailing stop rules).
+3. Liquidity Trap & Noise Check against ATR and Fair Value Gaps.
+4. Tactical Execution Directives.
 `;
-        } else if (action === "daily_macro_dispatch") {
-          prompt = `
-Produce the Morning Global Macro Executive Dispatch for institutional traders:
-- Date: ${payload.currentDate || new Date().toISOString().slice(0, 10)}
-- Session Phase: ${payload.sessionPhase || "New York Opening"}
+      } else if (action === "daily_macro_dispatch") {
+        prompt = `
+Produce a fresh Executive Global Macro Dispatch for ${payload.currentDate || new Date().toISOString().slice(0, 10)} (generated at ${new Date().toISOString()}):
+- Session Phase: ${payload.sessionPhase || "Live Market Session"}
 - Active Macro Regime: ${payload.activeRegime || "Disinflationary Expansion"}
 - Key Scheduled Events Today: ${JSON.stringify(payload.highImpactEventsToday || [])}
 - Yields: US 2Y = ${payload.yields?.us2y || "4.28"}%, US 10Y = ${payload.yields?.us10y || "4.45"}%
@@ -1353,50 +1213,37 @@ Write a high-conviction 4-section executive dispatch in Markdown:
 1. Global Macro Narrative & Dominant Theme
 2. Volatility Windows & Critical Release Times
 3. Institutional Asset Matrix (Yields, Gold, Equities, FX)
-4. Top 3 Golden Execution Directives for the day
+4. Top 3 Golden Execution Directives for the session
 `;
-        } else {
-          return res.status(400).json({ error: `Unknown action: ${action}` });
+      } else {
+        return res.status(400).json({ error: `Unknown action: ${action}` });
+      }
+
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction,
+          thinkingLevel: ThinkingLevel.LOW,
+          timeoutMs: 22000,
+        });
+        if (!result.text) {
+          return res.status(502).json({ error: "Gemini returned an empty macro intelligence response." });
         }
-
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Gemini API call timed out after 6500ms")), 6500)
-        );
-
-        const response: any = await Promise.race([
-          client.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: prompt,
-            config: {
-              systemInstruction,
-            },
-          }),
-          timeoutPromise
-        ]);
-
-        const intel = response && response.text ? response.text.trim() : "Analysis generated successfully.";
-        return res.json({ success: true, intel, isFallback: false, action });
-      } catch (geminiError: any) {
-        console.log(`[Macro AI Intel] Gemini call fallback (${geminiError?.message || geminiError}). Utilizing local institutional macro model.`);
-        let fallbackIntel = "";
-        if (action === "event_playbook") {
-          fallbackIntel = generateFallbackEventPlaybook(payload);
-        } else if (action === "regime_synthesis") {
-          fallbackIntel = generateFallbackRegimeSynthesis(payload);
-        } else if (action === "trade_idea_audit") {
-          fallbackIntel = generateFallbackTradeIdeaAudit(payload);
-        } else if (action === "daily_macro_dispatch") {
-          fallbackIntel = generateFallbackDailyMacroDispatch(payload);
-        } else {
-          fallbackIntel = "Macro intelligence computed.";
-        }
-
         return res.json({
           success: true,
-          intel: fallbackIntel,
-          isFallback: true,
-          notice: "Running on high-performance local institutional macro model.",
-          action
+          intel: result.text,
+          isFallback: false,
+          action,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (geminiError: any) {
+        const classified = classifyGeminiError(geminiError);
+        console.error("[Macro AI Intel Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({
+          success: false,
+          error: classified.message,
+          code: classified.code,
+          action,
         });
       }
     } catch (err: any) {
@@ -1405,15 +1252,31 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     }
   });
 
-  // In-memory caches to prevent rate-limiting while supporting 15s live terminal polling
+  // In-memory & disk-backed caches to prevent rate-limiting while supporting instant mobile/tablet loads
   const yahooCache = new Map<string, { ts: number; data: { price: number; prevClose: number } }>();
   const fredCache = new Map<string, { ts: number; data: { latest: number; previous: number; date: string } }>();
+  const CALENDAR_CACHE_FILE = path.join(BRIDGE_DATA_DIR, "calendar-cache.json");
+  let fairEconomyCache: { ts: number; events: any[] } | null = null;
   let liveCalendarCache: {
     ts: number;
     liveCalendarUpdates: any[];
     coreHydrationMap: Record<string, any>;
     rawCount: number;
-  } | null = null;
+    calendarSource?: string;
+    calendarStatus?: "LIVE_MULTI_SOURCE" | "LIVE_FAIRECONOMY" | "CACHED_BACKUP";
+  } | null = (() => {
+    try {
+      if (fs.existsSync(CALENDAR_CACHE_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(CALENDAR_CACHE_FILE, "utf8"));
+        if (parsed && Array.isArray(parsed.liveCalendarUpdates) && parsed.liveCalendarUpdates.length > 0) {
+          return { ...parsed, ts: 0, calendarStatus: "CACHED_BACKUP" };
+        }
+      }
+    } catch {
+      // ignore corrupt cache file
+    }
+    return null;
+  })();
 
   // Helper to fetch a live quote from Yahoo Finance public chart API with 12s cache (or bypass on force)
   async function fetchYahooQuote(symbol: string, force = false): Promise<{ price: number; prevClose: number } | null> {
@@ -1737,47 +1600,73 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     }
   });
 
-  // Helper to map live TradingView global economic event titles to our core INITIAL_MACRO_EVENTS IDs
+  // Helper to map live TradingView & FairEconomy global economic event titles to our core INITIAL_MACRO_EVENTS IDs
   function matchCoreEventId(title: string, hasActual: boolean, currency = "USD"): string | null {
-    const t = title.toLowerCase().trim();
+    const t = title.toLowerCase().replace(/[\s\-_]+/g, " ").trim();
     if (currency === "EUR") {
-      if (t.includes("ecb") && (t.includes("interest rate") || t.includes("deposit rate"))) return "evt_ecb_rate";
-      if (t.includes("hicp") || t.includes("inflation rate yoy") || t.includes("cpi yoy")) return "evt_eur_cpi";
+      if (t.includes("ecb") && (t.includes("interest rate") || t.includes("deposit") || t.includes("refinancing") || t.includes("monetary policy"))) {
+        return "evt_ecb_rate";
+      }
+      if (t.includes("hicp") || t.includes("inflation rate yoy") || t.includes("cpi y/y") || t.includes("cpi yoy")) {
+        return "evt_eur_cpi";
+      }
       return null;
     }
     if (currency === "GBP") {
-      if (t.includes("boe") && t.includes("interest rate")) return "evt_boe_rate";
-      if (t.includes("inflation rate yoy") || t.includes("cpi yoy")) return "evt_gbp_cpi";
+      if ((t.includes("boe") || t.includes("official bank rate") || t.includes("bank rate")) && (t.includes("interest rate") || t.includes("bank rate") || t.includes("mpc"))) {
+        return "evt_boe_rate";
+      }
+      if (t.includes("inflation rate yoy") || t.includes("cpi y/y") || t.includes("cpi yoy")) {
+        return "evt_gbp_cpi";
+      }
       return null;
     }
     if (currency === "JPY") {
-      if (t.includes("boj") && t.includes("interest rate")) return "evt_boj_rate";
-      if (t.includes("cpi") && (t.includes("tokyo") || t.includes("inflation rate"))) return "evt_jpy_cpi";
+      if (t.includes("boj") && (t.includes("interest rate") || t.includes("policy rate"))) {
+        return "evt_boj_rate";
+      }
+      if (t.includes("cpi") && (t.includes("tokyo") || t.includes("national") || t.includes("inflation rate") || t.includes("y/y") || t.includes("yoy"))) {
+        return "evt_jpy_cpi";
+      }
       return null;
     }
 
-    if (t === "non farm payrolls" || t === "non-farm payrolls") {
+    if ((t.includes("non farm payroll") || t.includes("nonfarm payroll") || t.includes("non-farm employment change")) && !t.includes("adp") && !t.includes("private")) {
       return hasActual ? "evt_nfp" : "evt_nfp_upcoming";
     }
-    if (t === "ism services pmi" || t === "ism non-manufacturing pmi") {
-      return hasActual ? "evt_ism_svc" : "evt_ism_svc_upcoming";
-    }
-    if (t === "ism manufacturing pmi") {
-      return hasActual ? "evt_ism_mfg" : "evt_ism_mfg_upcoming";
-    }
-    if (t === "core pce price index mom") return "evt_pce";
-    if (t.startsWith("gdp growth rate qoq")) return "evt_gdp";
-    if (t === "adp employment change") {
+    if (t.includes("adp") && (t.includes("employment") || t.includes("payroll"))) {
       return hasActual ? "evt_adp" : "evt_adp_upcoming";
     }
-    if (t === "initial jobless claims") return "evt_claims";
-    if (t.startsWith("michigan consumer sentiment")) return "evt_michigan";
-    if (t === "inflation rate yoy") {
+    if (t.includes("ism") && (t.includes("services") || t.includes("non manufacturing"))) {
+      return hasActual ? "evt_ism_svc" : "evt_ism_svc_upcoming";
+    }
+    if (t.includes("ism") && t.includes("manufacturing")) {
+      return hasActual ? "evt_ism_mfg" : "evt_ism_mfg_upcoming";
+    }
+    if (t.includes("core pce") && (t.includes("price") || t.includes("mom") || t.includes("m/m") || t.includes("yoy") || t.includes("y/y"))) {
+      return "evt_pce";
+    }
+    if ((t.includes("gdp") && (t.includes("qoq") || t.includes("q/q") || t.includes("advance") || t.includes("prelim") || t.includes("final"))) && !t.includes("price index")) {
+      return "evt_gdp";
+    }
+    if (t.includes("initial jobless claims") || t.includes("unemployment claims")) {
+      return "evt_claims";
+    }
+    if (t.includes("michigan") && (t.includes("sentiment") || t.includes("consumer"))) {
+      return "evt_michigan";
+    }
+    if (t === "inflation rate yoy" || t === "cpi yoy" || t === "cpi y/y" || (t.includes("cpi") && !t.includes("core") && (t.includes("yoy") || t.includes("y/y")))) {
       return hasActual ? "evt_cpi_released" : "evt_cpi_upcoming";
     }
-    if (t === "ppi mom") return "evt_ppi";
-    if (t === "retail sales mom") return "evt_retail";
-    if (t === "fed interest rate decision") return "evt_fomc";
+    if ((t === "ppi mom" || t === "ppi m/m" || t.includes("core ppi m/m")) && !t.includes("yoy")) {
+      return "evt_ppi";
+    }
+    if ((t.includes("retail sales") && (t.includes("mom") || t.includes("m/m"))) && !t.includes("ex autos") && !t.includes("control")) {
+      return "evt_retail";
+    }
+    if (t.includes("fed interest rate") || t.includes("federal funds rate") || t.includes("fomc statement")) {
+      return "evt_fomc";
+    }
     return null;
   }
 
@@ -1806,155 +1695,277 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     return { releaseDate: parts, releaseTime: `${timeStr} EST` };
   }
 
-  // Fetch & structure real multi-currency economic calendar events (USD, EUR, GBP, JPY)
+  function parseNumericPrint(raw?: string | number | null): { num: number | null; unit: string } {
+    if (typeof raw === "number" && Number.isFinite(raw)) return { num: raw, unit: "" };
+    if (typeof raw !== "string") return { num: null, unit: "" };
+    const trimmed = raw.trim();
+    if (!trimmed) return { num: null, unit: "" };
+    const unitMatch = trimmed.match(/(%|K|M|B|T)$/i);
+    const unit = unitMatch ? unitMatch[1].toUpperCase() : "";
+    const cleaned = trimmed.replace(/[%KMBT,\s]/gi, "");
+    const num = parseFloat(cleaned);
+    return { num: Number.isFinite(num) ? num : null, unit };
+  }
+
+  async function fetchFairEconomyCalendar(force = false): Promise<any[]> {
+    // Strictly respect 15-minute FairEconomy cache to avoid upstream 429 rate-limits
+    if (fairEconomyCache && Date.now() - fairEconomyCache.ts < 15 * 60 * 1000) {
+      return fairEconomyCache.events;
+    }
+    if (force && fairEconomyCache && Date.now() - fairEconomyCache.ts < 5 * 60 * 1000) {
+      return fairEconomyCache.events;
+    }
+    try {
+      const resp = await fetch("https://nfs.faireconomy.media/ff_calendar_thisweek.json", {
+        signal: AbortSignal.timeout(6000),
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; TheIntelTerminal/1.0)" }
+      });
+      if (!resp.ok) return fairEconomyCache?.events || [];
+      const raw: any = await resp.json();
+      if (!Array.isArray(raw)) return fairEconomyCache?.events || [];
+      const mapped = raw
+        .filter((ev) => ["USD", "EUR", "GBP", "JPY"].includes(String(ev.country || "").toUpperCase()))
+        .filter((ev) => String(ev.impact || "").toLowerCase() !== "holiday" && String(ev.impact || "").toLowerCase() !== "low")
+        .map((ev, idx) => {
+          const currency = String(ev.country || "USD").toUpperCase() as "USD" | "EUR" | "GBP" | "JPY";
+          const actualParsed = parseNumericPrint(ev.actual);
+          const forecastParsed = parseNumericPrint(ev.forecast);
+          const previousParsed = parseNumericPrint(ev.previous);
+          const unitStr = actualParsed.unit || forecastParsed.unit || previousParsed.unit || "";
+          const { releaseDate, releaseTime } = formatEstDateAndTime(ev.date);
+          const hasActual = actualParsed.num !== null;
+          const isPast = new Date(ev.date).getTime() <= Date.now();
+          const status: "RELEASED" | "UPCOMING" = hasActual ? "RELEASED" : isPast && forecastParsed.num === null ? "RELEASED" : "UPCOMING";
+          const impactUpper = String(ev.impact || "Medium").toLowerCase() === "high" ? "CRITICAL" : "HIGH";
+          return {
+            id: `ff_${currency.toLowerCase()}_${releaseDate}_${idx}`,
+            tvId: `ff_${idx}`,
+            currency,
+            matchedCoreId: matchCoreEventId(String(ev.title || ""), hasActual, currency),
+            title: String(ev.title || `${currency} Macro Event`),
+            period: "",
+            sourceAgency: currency === "EUR" ? "ECB / Eurostat" : currency === "GBP" ? "BoE / ONS" : currency === "JPY" ? "BoJ / Statistics Bureau" : "U.S. Bureau / Fed",
+            category: "macro",
+            impact: impactUpper,
+            dateIso: ev.date,
+            releaseDate,
+            releaseTime,
+            status,
+            actualNum: actualParsed.num,
+            forecastNum: forecastParsed.num,
+            previousNum: previousParsed.num,
+            unit: unitStr,
+            rawActual: ev.actual ? String(ev.actual) : null,
+            rawForecast: ev.forecast ? String(ev.forecast) : null,
+            rawPrevious: ev.previous ? String(ev.previous) : null,
+            companionComponents: []
+          };
+        });
+      fairEconomyCache = { ts: Date.now(), events: mapped };
+      return mapped;
+    } catch {
+      return fairEconomyCache?.events || [];
+    }
+  }
+
+  function mergeIntoCoreHydrationMap(
+    items: any[],
+    now: number
+  ): Record<string, any> {
+    const coreHydrationMap: Record<string, any> = {};
+    for (const item of items) {
+      const matchedCoreId = item.matchedCoreId;
+      if (!matchedCoreId) continue;
+      const isUpcoming =
+        item.status === "UPCOMING" ||
+        matchedCoreId.includes("_upcoming") ||
+        ["evt_claims", "evt_michigan", "evt_ppi", "evt_retail", "evt_fomc", "evt_ecb_rate", "evt_boe_rate", "evt_boj_rate"].includes(matchedCoreId);
+      const itemTime = new Date(item.dateIso).getTime();
+      const existing = coreHydrationMap[matchedCoreId];
+
+      if (!existing) {
+        coreHydrationMap[matchedCoreId] = item;
+      } else {
+        const existingTime = new Date(existing.dateIso).getTime();
+        if (isUpcoming) {
+          const existingIsFuture = existingTime >= now - 12 * 3600 * 1000;
+          const itemIsFuture = itemTime >= now - 12 * 3600 * 1000;
+          if (itemIsFuture && !existingIsFuture) {
+            coreHydrationMap[matchedCoreId] = item;
+          } else if (itemIsFuture && existingIsFuture && itemTime < existingTime) {
+            coreHydrationMap[matchedCoreId] = item;
+          }
+        } else {
+          if (item.status === "RELEASED" && existing.status !== "RELEASED") {
+            coreHydrationMap[matchedCoreId] = item;
+          } else if (item.status === "RELEASED" && existing.status === "RELEASED" && itemTime > existingTime) {
+            coreHydrationMap[matchedCoreId] = item;
+          }
+        }
+      }
+    }
+    return coreHydrationMap;
+  }
+
+  function persistCalendarCacheToDisk(cacheObj: any) {
+    try {
+      if (!fs.existsSync(BRIDGE_DATA_DIR)) {
+        fs.mkdirSync(BRIDGE_DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(CALENDAR_CACHE_FILE, JSON.stringify(cacheObj));
+    } catch {
+      // non-fatal on read-only filesystems
+    }
+  }
+
+  // Fetch & structure real multi-currency economic calendar events (TradingView primary + FairEconomy fallback + disk persistence)
   async function fetchLiveUsEconomicCalendar(force = false) {
-    if (!force && liveCalendarCache && Date.now() - liveCalendarCache.ts < 60000) {
-      return liveCalendarCache;
+    if (liveCalendarCache && liveCalendarCache.liveCalendarUpdates.length > 0) {
+      const ageMs = Date.now() - liveCalendarCache.ts;
+      if (!force && ageMs < 120_000 && liveCalendarCache.ts > 0) {
+        return liveCalendarCache;
+      }
+      if (force && ageMs < 30_000 && liveCalendarCache.ts > 0) {
+        return liveCalendarCache;
+      }
     }
 
     const now = Date.now();
     const fromIso = new Date(now - 32 * 86400 * 1000).toISOString();
     const toIso = new Date(now + 32 * 86400 * 1000).toISOString();
 
-    const url = `https://economic-calendar.tradingview.com/events?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}&countries=US,EU,GB,JP`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500);
+    let tvUpdates: any[] = [];
+    let tvRawCount = 0;
 
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Origin": "https://www.tradingview.com",
-        "Referer": "https://www.tradingview.com/"
-      }
-    });
-    clearTimeout(timeout);
-
-    if (!response.ok) {
-      throw new Error(`Calendar HTTP ${response.status}`);
-    }
-
-    const payload: any = await response.json();
-    const allEvents: any[] = Array.isArray(payload?.result) ? payload.result : [];
-
-    // Group all sub-component releases by exact timestamp+country so we can attach companion sub-components automatically
-    const byTimestamp = new Map<string, any[]>();
-    for (const ev of allEvents) {
-      if (!ev.date) continue;
-      const key = `${ev.date}_${ev.country || "US"}`;
-      const list = byTimestamp.get(key) || [];
-      list.push(ev);
-      byTimestamp.set(key, list);
-    }
-
-    // Filter to High (1) and Medium (0) importance global events with meaningful macro data
-    const significantEvents = allEvents.filter((ev) => {
-      if (typeof ev.importance !== "number" || ev.importance < 0) return false;
-      const curr = mapCountryToCurrency(ev.country, ev.currency);
-      // For non-USD regions, keep high-importance events (importance >= 1) so the feed stays crisp and actionable
-      if (curr !== "USD" && ev.importance < 1) return false;
-      const title = String(ev.title || "");
-      if (
-        title.toLowerCase().includes("speech") &&
-        ev.actual === null &&
-        ev.forecast === null &&
-        ev.previous === null
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    const coreHydrationMap: Record<string, any> = {};
-
-    const liveCalendarUpdates = significantEvents.map((ev, idx) => {
-      const currency = mapCountryToCurrency(ev.country, ev.currency);
-      const hasActual = ev.actual !== null && ev.actual !== undefined;
-      const matchedCoreId = matchCoreEventId(String(ev.title || ""), hasActual, currency);
-      const { releaseDate, releaseTime } = formatEstDateAndTime(ev.date);
-      const isPast = new Date(ev.date).getTime() <= now;
-      const status: "RELEASED" | "UPCOMING" = hasActual ? "RELEASED" : isPast && ev.forecast === null ? "RELEASED" : "UPCOMING";
-      const unitStr = ev.unit ? String(ev.unit) : String(ev.title || "").includes("Payrolls") || String(ev.title || "").includes("Claims") || String(ev.title || "").includes("ADP") ? "K" : "";
-
-      const siblings = (byTimestamp.get(`${ev.date}_${ev.country || "US"}`) || []).filter(
-        (s) => s.id !== ev.id && (s.actual !== null || s.forecast !== null || s.previous !== null)
-      );
-      const companionComponents = siblings.slice(0, 5).map((s, sIdx) => ({
-        id: `live_comp_${s.id || sIdx}`,
-        name: `${s.title}${s.period ? ` (${s.period})` : ""}`,
-        actual: typeof s.actual === "number" ? s.actual : typeof s.previous === "number" ? s.previous : 0,
-        forecast: typeof s.forecast === "number" ? s.forecast : typeof s.previous === "number" ? s.previous : 0,
-        previous: typeof s.previous === "number" ? s.previous : 0,
-        unit: s.unit || "",
-        weight: s.importance >= 1 ? "CRITICAL" : "HIGH",
-        higherIsHawkish: !String(s.title || "").toLowerCase().includes("unemployment") && !String(s.title || "").toLowerCase().includes("claims"),
-        interpretationNote: `Official ${s.source || currency} companion release (${s.period || releaseDate}).`
-      }));
-
-      const item = {
-        id: `tv_${currency.toLowerCase()}_${ev.id || idx}_${releaseDate}`,
-        tvId: String(ev.id || idx),
-        currency,
-        matchedCoreId,
-        title: String(ev.title || `${currency} Macro Event`),
-        period: ev.period ? String(ev.period) : "",
-        sourceAgency: ev.source ? String(ev.source) : currency === "EUR" ? "ECB / Eurostat" : currency === "GBP" ? "BoE / ONS" : currency === "JPY" ? "BoJ / Statistics Bureau" : "U.S. Bureau / Fed",
-        category: ev.category ? String(ev.category) : "macro",
-        impact: ev.importance >= 1 ? "CRITICAL" : "HIGH",
-        dateIso: ev.date,
-        releaseDate,
-        releaseTime,
-        status,
-        actualNum: typeof ev.actual === "number" ? ev.actual : null,
-        forecastNum: typeof ev.forecast === "number" ? ev.forecast : null,
-        previousNum: typeof ev.previous === "number" ? ev.previous : null,
-        unit: unitStr,
-        rawActual: ev.actual !== null && ev.actual !== undefined ? `${ev.actual}${unitStr}` : null,
-        rawForecast: ev.forecast !== null && ev.forecast !== undefined ? `${ev.forecast}${unitStr}` : null,
-        rawPrevious: ev.previous !== null && ev.previous !== undefined ? `${ev.previous}${unitStr}` : null,
-        companionComponents
-      };
-
-      if (matchedCoreId) {
-        const isUpcoming =
-          item.status === "UPCOMING" ||
-          matchedCoreId.includes("_upcoming") ||
-          ["evt_claims", "evt_michigan", "evt_ppi", "evt_retail", "evt_fomc", "evt_ecb_rate", "evt_boe_rate", "evt_boj_rate"].includes(matchedCoreId);
-        const itemTime = new Date(item.dateIso).getTime();
-        const existing = coreHydrationMap[matchedCoreId];
-
-        if (!existing) {
-          coreHydrationMap[matchedCoreId] = item;
-        } else {
-          const existingTime = new Date(existing.dateIso).getTime();
-          if (isUpcoming) {
-            const existingIsFuture = existingTime >= now - 12 * 3600 * 1000;
-            const itemIsFuture = itemTime >= now - 12 * 3600 * 1000;
-            if (itemIsFuture && !existingIsFuture) {
-              coreHydrationMap[matchedCoreId] = item;
-            } else if (itemIsFuture && existingIsFuture && itemTime < existingTime) {
-              coreHydrationMap[matchedCoreId] = item;
-            }
-          } else {
-            if (item.status === "RELEASED" && existing.status !== "RELEASED") {
-              coreHydrationMap[matchedCoreId] = item;
-            } else if (item.status === "RELEASED" && existing.status === "RELEASED" && itemTime > existingTime) {
-              coreHydrationMap[matchedCoreId] = item;
-            }
-          }
+    try {
+      const url = `https://economic-calendar.tradingview.com/events?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}&countries=US,EU,GB,JP`;
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(9000),
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Origin": "https://www.tradingview.com",
+          "Referer": "https://www.tradingview.com/"
         }
+      });
+
+      if (response.ok) {
+        const payload: any = await response.json();
+        const allEvents: any[] = Array.isArray(payload?.result) ? payload.result : [];
+        tvRawCount = allEvents.length;
+
+        const byTimestamp = new Map<string, any[]>();
+        for (const ev of allEvents) {
+          if (!ev.date) continue;
+          const key = `${ev.date}_${ev.country || "US"}`;
+          const list = byTimestamp.get(key) || [];
+          list.push(ev);
+          byTimestamp.set(key, list);
+        }
+
+        const significantEvents = allEvents.filter((ev) => {
+          if (typeof ev.importance !== "number" || ev.importance < 0) return false;
+          const curr = mapCountryToCurrency(ev.country, ev.currency);
+          if (curr !== "USD" && ev.importance < 1) return false;
+          const title = String(ev.title || "");
+          if (
+            title.toLowerCase().includes("speech") &&
+            ev.actual === null &&
+            ev.forecast === null &&
+            ev.previous === null
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        tvUpdates = significantEvents.map((ev, idx) => {
+          const currency = mapCountryToCurrency(ev.country, ev.currency);
+          const hasActual = ev.actual !== null && ev.actual !== undefined;
+          const matchedCoreId = matchCoreEventId(String(ev.title || ""), hasActual, currency);
+          const { releaseDate, releaseTime } = formatEstDateAndTime(ev.date);
+          const isPast = new Date(ev.date).getTime() <= now;
+          const status: "RELEASED" | "UPCOMING" = hasActual ? "RELEASED" : isPast && ev.forecast === null ? "RELEASED" : "UPCOMING";
+          const unitStr = ev.unit ? String(ev.unit) : String(ev.title || "").includes("Payrolls") || String(ev.title || "").includes("Claims") || String(ev.title || "").includes("ADP") ? "K" : "";
+
+          const siblings = (byTimestamp.get(`${ev.date}_${ev.country || "US"}`) || []).filter(
+            (s) => s.id !== ev.id && (s.actual !== null || s.forecast !== null || s.previous !== null)
+          );
+          const companionComponents = siblings.slice(0, 5).map((s, sIdx) => ({
+            id: `live_comp_${s.id || sIdx}`,
+            name: `${s.title}${s.period ? ` (${s.period})` : ""}`,
+            actual: typeof s.actual === "number" ? s.actual : typeof s.previous === "number" ? s.previous : 0,
+            forecast: typeof s.forecast === "number" ? s.forecast : typeof s.previous === "number" ? s.previous : 0,
+            previous: typeof s.previous === "number" ? s.previous : 0,
+            unit: s.unit || "",
+            weight: s.importance >= 1 ? "CRITICAL" : "HIGH",
+            higherIsHawkish: !String(s.title || "").toLowerCase().includes("unemployment") && !String(s.title || "").toLowerCase().includes("claims"),
+            interpretationNote: `Official ${s.source || currency} companion release (${s.period || releaseDate}).`
+          }));
+
+          return {
+            id: `tv_${currency.toLowerCase()}_${ev.id || idx}_${releaseDate}`,
+            tvId: String(ev.id || idx),
+            currency,
+            matchedCoreId,
+            title: String(ev.title || `${currency} Macro Event`),
+            period: ev.period ? String(ev.period) : "",
+            sourceAgency: ev.source ? String(ev.source) : currency === "EUR" ? "ECB / Eurostat" : currency === "GBP" ? "BoE / ONS" : currency === "JPY" ? "BoJ / Statistics Bureau" : "U.S. Bureau / Fed",
+            category: ev.category ? String(ev.category) : "macro",
+            impact: ev.importance >= 1 ? "CRITICAL" : "HIGH",
+            dateIso: ev.date,
+            releaseDate,
+            releaseTime,
+            status,
+            actualNum: typeof ev.actual === "number" ? ev.actual : null,
+            forecastNum: typeof ev.forecast === "number" ? ev.forecast : null,
+            previousNum: typeof ev.previous === "number" ? ev.previous : null,
+            unit: unitStr,
+            rawActual: ev.actual !== null && ev.actual !== undefined ? `${ev.actual}${unitStr}` : null,
+            rawForecast: ev.forecast !== null && ev.forecast !== undefined ? `${ev.forecast}${unitStr}` : null,
+            rawPrevious: ev.previous !== null && ev.previous !== undefined ? `${ev.previous}${unitStr}` : null,
+            companionComponents
+          };
+        });
       }
+    } catch {
+      // Primary provider unavailable or blocked — fall back to FairEconomy / disk cache below
+    }
 
-      return item;
-    });
+    // Fetch secondary FairEconomy G10 weekly feed if TradingView failed or to supplement current week
+    const ffUpdates = tvUpdates.length < 20 ? await fetchFairEconomyCalendar(force) : [];
+    const combinedUpdates = tvUpdates.length > 0 ? tvUpdates : ffUpdates;
 
-    liveCalendarCache = {
-      ts: Date.now(),
-      liveCalendarUpdates,
-      coreHydrationMap,
-      rawCount: allEvents.length
-    };
-    return liveCalendarCache;
+    if (combinedUpdates.length > 0) {
+      const coreHydrationMap = mergeIntoCoreHydrationMap(combinedUpdates, now);
+      const calendarStatus: "LIVE_MULTI_SOURCE" | "LIVE_FAIRECONOMY" =
+        tvUpdates.length > 0 ? "LIVE_MULTI_SOURCE" : "LIVE_FAIRECONOMY";
+      const calendarSource =
+        tvUpdates.length > 0
+          ? `Global Calendar (${combinedUpdates.length} USD/EUR/GBP/JPY Releases)`
+          : `FairEconomy G10 Weekly Feed (${combinedUpdates.length} Live Releases)`;
+
+      const freshCache = {
+        ts: Date.now(),
+        liveCalendarUpdates: combinedUpdates,
+        coreHydrationMap,
+        rawCount: tvRawCount || combinedUpdates.length,
+        calendarSource,
+        calendarStatus
+      };
+      liveCalendarCache = freshCache;
+      persistCalendarCacheToDisk(freshCache);
+      return liveCalendarCache;
+    }
+
+    // Stale-while-revalidate safety net: never drop back to 0 events on transient upstream outage
+    if (liveCalendarCache && liveCalendarCache.liveCalendarUpdates.length > 0) {
+      return {
+        ...liveCalendarCache,
+        calendarStatus: "CACHED_BACKUP" as const
+      };
+    }
+
+    throw new Error("All upstream economic calendar providers unavailable");
   }
 
   // API Route: Live Market Sentiment (Fear & Greed Index) Proxy with Force Refresh
@@ -2099,13 +2110,16 @@ Write a high-conviction 4-section executive dispatch in Markdown:
 
       const liveCalendarUpdates = calendarData?.liveCalendarUpdates || [];
       const coreHydrationMap = calendarData?.coreHydrationMap || {};
+      const calendarStatus = calendarData?.calendarStatus || (liveCalendarUpdates.length > 0 ? "LIVE_MULTI_SOURCE" : "UNAVAILABLE");
 
       return res.json({
         success: true,
         fetchedAt: new Date().toISOString(),
+        calendarStatus,
+        calendarCount: liveCalendarUpdates.length,
         source:
-          calendarData && (fred2y || tnxQuote)
-            ? `Global Calendar (${liveCalendarUpdates.length} USD/EUR/GBP/JPY Releases) + FRED & Exchange Feed`
+          calendarData?.calendarSource
+            ? `${calendarData.calendarSource} + FRED & Exchange Feed`
             : "Live Exchange + Official FRED Macro Telemetry",
         crossMarketQuotes: {
           us2y: {
@@ -2211,6 +2225,7 @@ Write a high-conviction 4-section executive dispatch in Markdown:
         );
 
       let groundingSummary = "";
+      let groundingError: string | undefined = undefined;
       let sources: Array<{ uri: string; title?: string }> = [
         { uri: "https://www.bls.gov/", title: "U.S. Bureau of Labor Statistics (BLS)" },
         { uri: "https://www.bea.gov/", title: "U.S. Bureau of Economic Analysis (BEA)" },
@@ -2218,19 +2233,17 @@ Write a high-conviction 4-section executive dispatch in Markdown:
       ];
 
       try {
-        const client = getGeminiClient();
-        const prompt = `Search the live web for the latest U.S. macroeconomic release of "${eventTitle}" (${unit || "%"}) and provide a 1-sentence institutional summary of the latest official numbers and market reaction.`;
-        const response = await client.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-          }
+        const result = await callGeminiContent({
+          prompt: `Search the live web for the latest macroeconomic release of "${eventTitle}" (${unit || "%"}) as of ${new Date().toISOString().slice(0, 10)} and provide a 1-sentence institutional summary of the latest official numbers and market reaction.`,
+          systemInstruction: "You are a live macroeconomic data desk analyst. Report only verified recent release figures concisely.",
+          tools: [{ googleSearch: {} }],
+          thinkingLevel: ThinkingLevel.LOW,
+          timeoutMs: 18000,
         });
-        if (response.text) {
-          groundingSummary = response.text.trim().split("\n")[0];
+        if (result.text) {
+          groundingSummary = result.text.split("\n")[0];
         }
-        const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        const chunks = result.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
         const webSources = chunks
           .map((c: any) => c?.web)
           .filter((w: any) => w && w.uri)
@@ -2238,14 +2251,15 @@ Write a high-conviction 4-section executive dispatch in Markdown:
         if (webSources.length > 0) {
           sources = webSources;
         }
-      } catch {
-        // Fallback to direct official calendar feed summary if Gemini is unavailable
+      } catch (err: any) {
+        groundingError = classifyGeminiError(err).message;
       }
 
       if (matchedLive) {
         return res.json({
           success: true,
           indicatorId,
+          groundingError,
           data: {
             releaseDate: matchedLive.releaseDate,
             releaseTime: matchedLive.releaseTime,
@@ -2267,6 +2281,7 @@ Write a high-conviction 4-section executive dispatch in Markdown:
       return res.json({
         success: true,
         indicatorId,
+        groundingError,
         data: {
           headlineSummary:
             groundingSummary ||
@@ -2421,9 +2436,7 @@ Write a high-conviction 4-section executive dispatch in Markdown:
   app.post("/api/macro-event-analyze", async (req, res) => {
     try {
       const { eventTitle, actual, forecast, previous, unit, underlyingSignal, fedBias, totalScore, assetBiases, componentDriver } = req.body;
-      try {
-        const client = getGeminiClient();
-        const prompt = `
+      const prompt = `
 Provide a concise 3-sentence institutional macro desk briefing for traders executing ${eventTitle}:
 - Data Release: Actual ${actual}${unit} vs Forecast ${forecast}${unit} (Previous ${previous}${unit}).
 - Primary Component Driver: ${componentDriver}
@@ -2432,24 +2445,21 @@ Provide a concise 3-sentence institutional macro desk briefing for traders execu
 
 Follow the core rule: "Never trade the economic number. Trade the change in expectations caused by the economic number." State (1) how this changes the expected Fed policy path, (2) whether 2Y/10Y Real Yields and DXY confirm the move, and (3) the highest-conviction trade execution & invalidation rule after the initial 5-minute liquidity sweep. No markdown headers or bullet points—just 3 sharp institutional sentences.
 `;
-        const response = await client.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            systemInstruction: "You are a Chief Macro Strategist at an institutional proprietary trading desk.",
-          }
+      try {
+        const result = await callGeminiContent({
+          prompt,
+          systemInstruction: "You are a Chief Macro Strategist at an institutional proprietary trading desk.",
+          thinkingLevel: ThinkingLevel.LOW,
         });
-        const brief = response.text ? response.text.trim() : "";
-        if (brief) {
-          return res.json({ brief, isFallback: false });
+        if (!result.text) {
+          return res.status(502).json({ error: "Gemini returned an empty macro brief." });
         }
-      } catch {
-        // Fallback to local deterministic macro strategist brief
+        return res.json({ brief: result.text, isFallback: false, generatedAt: new Date().toISOString() });
+      } catch (geminiError: any) {
+        const classified = classifyGeminiError(geminiError);
+        console.error("[Macro Event Analyze Error]", classified.code, geminiError?.message || geminiError);
+        return res.status(classified.status).json({ error: classified.message, code: classified.code });
       }
-
-      const localBrief = `The ${eventTitle} print of ${actual}${unit} (vs ${forecast}${unit} consensus) driven by ${componentDriver} shifts the Federal Reserve reaction function toward a ${fedBias} posture (Macro Protocol Score: ${totalScore >= 0 ? "+" : ""}${totalScore}/20). Rather than trading the headline number in isolation, watch 2Y Treasury and 10Y TIPS Real Yields to confirm whether rate expectations are genuinely repricing before committing capital. Wait out the mandatory first 5-minute algorithmic liquidity sweep, then align with ${assetBiases?.gold} Gold (XAUUSD) and ${assetBiases?.nasdaq} Nasdaq (US100) only if DXY and real yields hold their post-release structure.`;
-
-      return res.json({ brief: localBrief, isFallback: true });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || "Failed to generate macro brief." });
     }
@@ -3003,6 +3013,12 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     });
   });
 
+  return { app, PORT, HOST, warmCalendarCache: () => fetchLiveUsEconomicCalendar(false).catch(() => null), refreshCalendarCache: () => fetchLiveUsEconomicCalendar(true).catch(() => null) };
+}
+
+export async function startServer() {
+  const { app, PORT, HOST, warmCalendarCache, refreshCalendarCache } = createApp();
+
   // Serve Vite Frontend (initialize concurrently so HTTP port binds immediately for fast startup readiness)
   if (process.env.NODE_ENV !== "production") {
     let viteServer: any = null;
@@ -3050,13 +3066,20 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     // Support SPA routing (Express fallback)
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
+    // Warm economic calendar cache right after boot and refresh every 15 minutes in background
+    setTimeout(() => {
+      warmCalendarCache();
+    }, 2500).unref();
+    setInterval(() => {
+      refreshCalendarCache();
+    }, 15 * 60 * 1000).unref();
   });
 
   server.on("error", (err: any) => {
@@ -3068,6 +3091,8 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
   });
 }
 
-startServer().catch((err) => {
-  console.error("Failed to start server:", err);
-});
+if (!process.env.VERCEL && process.env.VITEST !== "true") {
+  startServer().catch((err) => {
+    console.error("Failed to start server:", err);
+  });
+}

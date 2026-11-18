@@ -213,7 +213,23 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     return INITIAL_MACRO_EVENTS;
   });
   const [selectedEventId, setSelectedEventId] = useState<string>(INITIAL_MACRO_EVENTS[0].id);
-  const [calendarViewMode, setCalendarViewMode] = useState<'CORE_19_PHASE' | 'FULL_LIVE_FEED'>('CORE_19_PHASE');
+  const [calendarViewMode, setCalendarViewMode] = useState<'CORE_19_PHASE' | 'FULL_LIVE_FEED'>(() => {
+    try {
+      const savedMode = localStorage.getItem('trademind_calendar_view_mode');
+      if (savedMode === 'CORE_19_PHASE' || savedMode === 'FULL_LIVE_FEED') return savedMode;
+    } catch {
+      // ignore storage errors
+    }
+    return 'FULL_LIVE_FEED';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('trademind_calendar_view_mode', calendarViewMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [calendarViewMode]);
+
   const [activeSubTab, setActiveSubTab] = useState<
     'snapshot' | 'protocol' | 'regimes' | 'checklists' | 'suggestions'
   >('snapshot');
@@ -231,7 +247,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     }
   }, [events]);
 
-  // Live G10 Feed from official TradingView / BLS / BEA / Fed / ECB / BOE / BOJ calendar
+  // Live G10 Feed from official TradingView / FairEconomy / BLS / BEA / Fed / ECB / BOE / BOJ calendar
   const [liveWeeklyFeed, setLiveWeeklyFeed] = useState<
     Array<{
       id: string;
@@ -265,7 +281,18 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         interpretationNote: string;
       }>;
     }>
-  >(() => getInitialSynthesizedLiveFeed());
+  >(() => {
+    try {
+      const cached = localStorage.getItem('psychetrade_live_weekly_feed_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return getInitialSynthesizedLiveFeed();
+  });
 
   // Live Web Search Grounding Sync state
   const [isWebSyncing, setIsWebSyncing] = useState<boolean>(false);
@@ -417,6 +444,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
 
   // Institutional AI / Strategist Desk Brief state
   const [deskBrief, setDeskBrief] = useState<string>('');
+  const [deskBriefError, setDeskBriefError] = useState<string | null>(null);
   const [isGeneratingBrief, setIsGeneratingBrief] = useState<boolean>(false);
 
   const selectedEvent = useMemo(
@@ -444,6 +472,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   useEffect(() => {
     setSimulatedActual(null);
     setDeskBrief('');
+    setDeskBriefError(null);
   }, [selectedEventId]);
 
   const nextCatalystCountdown = useMemo(
@@ -547,17 +576,30 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     return events.slice(0, 3);
   }, [events]);
 
-  // Automatic Data Fetcher Function (Cross-Market Quotes + Live Weekly Calendar Progression)
+  // Automatic Data Fetcher Function (Cross-Market Quotes + Live Weekly Calendar Progression + Full-Field Hydration)
   const fetchMacroTelemetry = async (force = false) => {
     try {
       setIsFetchingFeed(true);
+      const cacheBuster = `_t=${Date.now()}`;
       const path = force
-        ? '/api/macro-terminal-feed?force=true'
-        : '/api/macro-terminal-feed';
-      const res = await apiFetch(path);
-      if (!res.ok) return;
+        ? `/api/macro-terminal-feed?force=true&${cacheBuster}`
+        : `/api/macro-terminal-feed?${cacheBuster}`;
+      const res = await apiFetch(path, {
+        cache: 'no-store'
+      });
       const ct = res.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) return;
+      if (!res.ok) {
+        if (force || liveWeeklyFeed.length === 0) {
+          setWebSyncNotice(`Live calendar endpoint returned HTTP ${res.status}; ensure backend API routes are active.`);
+        }
+        return;
+      }
+      if (!ct.includes('application/json')) {
+        if (force || liveWeeklyFeed.length === 0) {
+          setWebSyncNotice('Backend JSON endpoint unavailable on this host; configure your API backend URL or server deployment.');
+        }
+        return;
+      }
       const data = await res.json();
       if (data && data.success && data.crossMarketQuotes) {
         const q = data.crossMarketQuotes;
@@ -576,35 +618,43 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         setFeedSource(data.source || 'Live Exchange + Treasury Feed');
         const syncedTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setLastFetchedAt(syncedTime);
-        if (force) {
-          setWebSyncNotice(`Refreshed live Treasury yields, exchange quotes & ${data.liveCalendarUpdates?.length || 0} U.S. calendar releases (${syncedTime}).`);
-        }
 
-        // Automatically merge live USD economic calendar progression into events
-        if (Array.isArray(data.liveCalendarUpdates) && data.liveCalendarUpdates.length > 0) {
-          setLiveWeeklyFeed(data.liveCalendarUpdates);
+        const updatesList = Array.isArray(data.liveCalendarUpdates) ? data.liveCalendarUpdates : [];
+        if (updatesList.length > 0) {
+          setLiveWeeklyFeed(updatesList);
+          try {
+            localStorage.setItem('psychetrade_live_weekly_feed_v1', JSON.stringify(updatesList));
+          } catch {
+            // ignore storage quota overflow on smaller devices
+          }
+
+          if (force) {
+            const statusLabel = data.calendarStatus === 'CACHED_BACKUP' ? ' (cached backup)' : '';
+            setWebSyncNotice(`Synced ${updatesList.length} live G10 releases & Treasury telemetry at ${syncedTime}${statusLabel}.`);
+          }
+
           const hydrationMap = data.coreHydrationMap || {};
+          const fedCutProb = data.fedWatch?.prob25bpCut;
 
           setEvents((prevEvents) =>
             prevEvents.map((ev) => {
               const liveMatch =
                 hydrationMap[ev.id] ||
-                data.liveCalendarUpdates.find((u: any) => u.matchedCoreId === ev.id);
+                updatesList.find((u: any) => u.matchedCoreId === ev.id);
+
+              const syncedCrossMarket = {
+                ...ev.crossMarket,
+                us2y: { before: q.us2y.before, after: q.us2y.after },
+                us10y: { before: q.us10y.before, after: q.us10y.after },
+                realYield10y: { before: q.realYield10y.before, after: q.realYield10y.after },
+                dxy: { before: q.dxy.before, after: q.dxy.after },
+                gold: { before: q.gold.before, after: q.gold.after },
+                nasdaq: { before: q.nasdaq.before, after: q.nasdaq.after },
+                us30: { before: q.us30.before, after: q.us30.after }
+              };
 
               if (!liveMatch) {
-                return {
-                  ...ev,
-                  crossMarket: {
-                    ...ev.crossMarket,
-                    us2y: { before: q.us2y.before, after: q.us2y.after },
-                    us10y: { before: q.us10y.before, after: q.us10y.after },
-                    realYield10y: { before: q.realYield10y.before, after: q.realYield10y.after },
-                    dxy: { before: q.dxy.before, after: q.dxy.after },
-                    gold: { before: q.gold.before, after: q.gold.after },
-                    nasdaq: { before: q.nasdaq.before, after: q.nasdaq.after },
-                    us30: { before: q.us30.before, after: q.us30.after }
-                  }
-                };
+                return { ...ev, crossMarket: syncedCrossMarket };
               }
 
               const updatedActual =
@@ -615,12 +665,62 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 liveMatch.previousNum !== null ? liveMatch.previousNum : ev.previous;
               const updatedStatus: 'RELEASED' | 'UPCOMING' =
                 liveMatch.actualNum !== null ? 'RELEASED' : liveMatch.status;
+              const updatedPeriod = liveMatch.period || ev.period;
+
+              // Hydrate sub-components when live companion data is available
+              let nextComponents = ev.components;
+              if (Array.isArray(liveMatch.companionComponents) && liveMatch.companionComponents.length > 0) {
+                const existingIds = new Set(ev.components.map((c) => c.id));
+                const mergedExisting = ev.components.map((comp) => {
+                  const compNameLower = comp.name.toLowerCase();
+                  const liveComp = liveMatch.companionComponents.find(
+                    (lc: any) =>
+                      lc.id === comp.id ||
+                      compNameLower.includes(String(lc.name || '').toLowerCase().slice(0, 12))
+                  );
+                  return liveComp
+                    ? {
+                        ...comp,
+                        actual: liveComp.actual ?? comp.actual,
+                        forecast: liveComp.forecast ?? comp.forecast,
+                        previous: liveComp.previous ?? comp.previous
+                      }
+                    : comp;
+                });
+                const novelComps = liveMatch.companionComponents.filter((lc: any) => !existingIds.has(lc.id));
+                nextComponents = [...mergedExisting, ...novelComps.slice(0, 3)];
+              } else if (updatedActual !== null && ev.components.length > 0) {
+                nextComponents = ev.components.map((comp, idx) =>
+                  idx === 0 ? { ...comp, actual: updatedActual, forecast: updatedForecast, previous: updatedPrevious } : comp
+                );
+              }
+
+              // Update historicalPrints & 3-month trend when a new actual prints
+              let nextHistoricalPrints = ev.historicalPrints;
+              let nextTrend = ev.threeMonthTrend;
+              if (updatedActual !== null && updatedStatus === 'RELEASED') {
+                const label = updatedPeriod || liveMatch.releaseDate || 'Latest';
+                const alreadyHasLabel = ev.historicalPrints.some((hp) => hp.label === label);
+                nextHistoricalPrints = alreadyHasLabel
+                  ? ev.historicalPrints.map((hp) =>
+                      hp.label === label ? { ...hp, actual: updatedActual, forecast: updatedForecast } : hp
+                    )
+                  : [...ev.historicalPrints.slice(-5), { label, actual: updatedActual, forecast: updatedForecast }];
+
+                if (nextHistoricalPrints.length >= 2) {
+                  const last = nextHistoricalPrints[nextHistoricalPrints.length - 1].actual;
+                  const prevPrint = nextHistoricalPrints[nextHistoricalPrints.length - 2].actual;
+                  if (last > prevPrint * 1.02) nextTrend = 'ACCELERATING';
+                  else if (last < prevPrint * 0.98) nextTrend = 'COOLING';
+                  else nextTrend = 'STABLE';
+                }
+              }
 
               return {
                 ...ev,
                 date: liveMatch.releaseDate || ev.date,
                 releaseTime: liveMatch.releaseTime || ev.releaseTime,
-                period: liveMatch.period || ev.period,
+                period: updatedPeriod,
                 sourceAgency: liveMatch.sourceAgency || ev.sourceAgency,
                 status: updatedStatus,
                 actual: updatedActual,
@@ -630,23 +730,25 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                   liveMatch.forecastNum !== null
                     ? Number((liveMatch.forecastNum + (ev.whisperNumber - ev.forecast)).toFixed(2))
                     : ev.whisperNumber,
-                crossMarket: {
-                  ...ev.crossMarket,
-                  us2y: { before: q.us2y.before, after: q.us2y.after },
-                  us10y: { before: q.us10y.before, after: q.us10y.after },
-                  realYield10y: { before: q.realYield10y.before, after: q.realYield10y.after },
-                  dxy: { before: q.dxy.before, after: q.dxy.after },
-                  gold: { before: q.gold.before, after: q.gold.after },
-                  nasdaq: { before: q.nasdaq.before, after: q.nasdaq.after },
-                  us30: { before: q.us30.before, after: q.us30.after }
-                }
+                threeMonthTrend: nextTrend,
+                historicalPrints: nextHistoricalPrints,
+                components: nextComponents,
+                marketPositioning:
+                  typeof fedCutProb === 'number'
+                    ? { ...ev.marketPositioning, fedCutProbAfter: fedCutProb }
+                    : ev.marketPositioning,
+                crossMarket: syncedCrossMarket
               };
             })
           );
+        } else if (force || liveWeeklyFeed.length === 0) {
+          setWebSyncNotice('Upstream calendar providers returned 0 new events; keeping baseline releases.');
         }
       }
     } catch {
-      // Silent resilience
+      if (force || liveWeeklyFeed.length === 0) {
+        setWebSyncNotice('Unable to reach live calendar API from this device; check backend connectivity.');
+      }
     } finally {
       setIsFetchingFeed(false);
     }
@@ -756,6 +858,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   const handleResetToOfficialFeed = () => {
     localStorage.removeItem('psychetrade_macro_events_v4_live');
     localStorage.removeItem('psychetrade_macro_events_v5_live');
+    localStorage.removeItem('psychetrade_live_weekly_feed_v1');
     setEvents(INITIAL_MACRO_EVENTS);
     setSelectedEventId(INITIAL_MACRO_EVENTS[0].id);
     setSimulatedActual(null);
@@ -770,15 +873,27 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
       setWebSyncNotice(null);
       const res = await apiFetch('/api/macro-live-web-sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache'
+        },
         body: JSON.stringify({
           indicatorId: selectedEvent.id,
           eventTitle: selectedEvent.title,
           unit: selectedEvent.unit
         })
       });
-      if (!res.ok) return;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        setWebSyncNotice(`Official print sync unavailable on this host (HTTP ${res.status}).`);
+        return;
+      }
       const result = await res.json();
+      if (!res.ok) {
+        setWebSyncNotice(result?.error || `Official print sync returned HTTP ${res.status}.`);
+        return;
+      }
       if (Array.isArray(result.sources)) {
         setWebSyncSources(result.sources);
       }
@@ -810,11 +925,11 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           d.headlineSummary ||
             `Synced official ${selectedEvent.shortName} release from live BLS/BEA/Fed calendar & web grounding.`
         );
-      } else if (result.notice) {
-        setWebSyncNotice(result.notice);
+      } else if (result.notice || result.groundingError) {
+        setWebSyncNotice(result.groundingError || result.notice);
       }
-    } catch {
-      setWebSyncNotice('Using automated calendar & exchange telemetry stream.');
+    } catch (err: any) {
+      setWebSyncNotice(err?.message || 'Unable to reach official print sync service.');
     } finally {
       setIsWebSyncing(false);
     }
@@ -860,46 +975,29 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   const handleGenerateDeskBrief = async () => {
     setIsGeneratingBrief(true);
     setDeskBrief('');
-    const startTime = Date.now();
+    setDeskBriefError(null);
     try {
-      let brief = '';
-      try {
-        const res = await requestMacroAiIntel('event_playbook', {
-          eventTitle: selectedEvent.title,
-          category: selectedEvent.category,
-          status: selectedEvent.status,
-          actual: analysis.effectiveActual,
-          forecast: selectedEvent.forecast,
-          previous: selectedEvent.previous,
-          unit: selectedEvent.unit,
-          companionComponents: (selectedEvent as { companionComponents?: MacroNewsEvent['components'] }).companionComponents || selectedEvent.components,
-          activeRegime: liveTelemetry.activeRegime,
-          yield2Y: liveTelemetry.us2y?.after ?? 4.28,
-          yield10Y: liveTelemetry.us10y?.after ?? 4.45
-        });
-        if (res && res.intel) {
-          brief = res.intel;
-        }
-      } catch (err) {
-        console.warn('AI macro briefing fallback:', err);
-      }
+      const res = await requestMacroAiIntel('event_playbook', {
+        eventTitle: selectedEvent.title,
+        category: selectedEvent.category,
+        status: selectedEvent.status,
+        actual: analysis.effectiveActual,
+        forecast: selectedEvent.forecast,
+        previous: selectedEvent.previous,
+        unit: selectedEvent.unit,
+        companionComponents: (selectedEvent as { companionComponents?: MacroNewsEvent['components'] }).companionComponents || selectedEvent.components,
+        activeRegime: liveTelemetry.activeRegime,
+        yield2Y: liveTelemetry.us2y?.after ?? 4.28,
+        yield10Y: liveTelemetry.us10y?.after ?? 4.45
+      });
 
-      if (!brief) {
-        const assetBiasSummary = Object.entries(analysis.assetBiases)
-          .map(([asset, bias]) => `${asset.toUpperCase()} (${bias})`)
-          .join(' · ');
-        brief = `Institutional Macro Desk Brief: ${selectedEvent.title}\n\n• Core Print: Actual ${analysis.effectiveActual ?? 'Pending'}${selectedEvent.unit} vs ${selectedEvent.forecast}${selectedEvent.unit} consensus (prior: ${selectedEvent.previous}${selectedEvent.unit}).\n• Macro Signal: ${analysis.underlyingSignal} with net Macro Score of ${analysis.totalScore > 0 ? '+' : ''}${analysis.totalScore}/20.\n• Policy Implication: Fed bias rated ${analysis.fedBias}. ${analysis.componentSurpriseDriver ? `Key component driver: ${analysis.componentSurpriseDriver}.` : ''}\n• Cross-Asset Playbook: ${assetBiasSummary}. Execution posture: Align risk exposure with current regime volatility parameters.`;
+      if (res.success && res.intel) {
+        setDeskBrief(res.intel);
+      } else {
+        setDeskBriefError(res.error || 'Live AI desk briefing could not be generated. Please check backend connection and GEMINI_API_KEY configuration.');
       }
-
-      // Guarantee minimum elapsed time so user clearly sees the active background synthesis animation
-      const elapsed = Date.now() - startTime;
-      if (elapsed < 850) {
-        await new Promise((r) => setTimeout(r, 850 - elapsed));
-      }
-
-      setDeskBrief(brief);
-    } catch {
-      // Fallback handled
+    } catch (err: any) {
+      setDeskBriefError(err?.message || 'Unable to generate live macro desk brief.');
     } finally {
       setIsGeneratingBrief(false);
     }
@@ -1733,6 +1831,19 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                       Compiling institutional briefing...
                     </span>
                   </div>
+                </div>
+              )}
+
+              {deskBriefError && !isGeneratingBrief && (
+                <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-3">
+                  <span>{deskBriefError}</span>
+                  <button
+                    type="button"
+                    onClick={handleGenerateDeskBrief}
+                    className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
 

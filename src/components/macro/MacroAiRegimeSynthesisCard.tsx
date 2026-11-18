@@ -10,9 +10,10 @@ import {
   TrendingDown,
   Layers,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  AlertTriangle
 } from 'lucide-react';
-import { requestMacroAiIntel, getClientFallbackIntel } from '../../lib/macroAiService';
+import { requestMacroAiIntel } from '../../lib/macroAiService';
 import { MacroAiMarkdownViewer } from './MacroAiMarkdownViewer';
 
 interface MacroAiRegimeSynthesisCardProps {
@@ -40,12 +41,14 @@ export const MacroAiRegimeSynthesisCard: React.FC<MacroAiRegimeSynthesisCardProp
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const curveSlope = Number((yield10Y - yield2Y).toFixed(2));
   const curveSlopeBps = Math.round(curveSlope * 100);
 
   const fetchSynthesis = async () => {
     setIsLoading(true);
+    setErrorMessage(null);
     const regimePayload = {
       activeRegime,
       yield2Y,
@@ -59,14 +62,15 @@ export const MacroAiRegimeSynthesisCard: React.FC<MacroAiRegimeSynthesisCardProp
 
     try {
       const res = await requestMacroAiIntel('regime_synthesis', regimePayload);
-      if (res && res.intel) {
+      if (res && res.success && res.intel) {
         setSynthesisIntel(res.intel);
       } else {
-        setSynthesisIntel(getClientFallbackIntel('regime_synthesis', regimePayload));
+        setSynthesisIntel('');
+        setErrorMessage(res?.error || 'Unable to generate regime synthesis from backend.');
       }
-    } catch (e) {
-      console.warn('Macro AI regime synthesis falling back to local model:', e);
-      setSynthesisIntel(getClientFallbackIntel('regime_synthesis', regimePayload));
+    } catch (e: any) {
+      setSynthesisIntel('');
+      setErrorMessage(e?.message || 'Network error generating regime synthesis.');
     } finally {
       setIsLoading(false);
     }
@@ -175,6 +179,24 @@ export const MacroAiRegimeSynthesisCard: React.FC<MacroAiRegimeSynthesisCardProp
           <p className="text-[11px] text-slate-400">
             Synthesizing capital flows across equities, commodities, and currency rate differentials.
           </p>
+        </div>
+      ) : errorMessage ? (
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-rose-300">Live Regime Synthesis Unavailable</p>
+              <p className="text-rose-200/90 leading-relaxed mt-0.5">{errorMessage}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={fetchSynthesis}
+            className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry Synthesis</span>
+          </button>
         </div>
       ) : synthesisIntel && isExpanded ? (
         <div className="pt-2">

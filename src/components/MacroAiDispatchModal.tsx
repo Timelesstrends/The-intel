@@ -16,7 +16,7 @@ import {
   AlertTriangle,
   Flame
 } from 'lucide-react';
-import { requestMacroAiIntel, getClientFallbackIntel } from '../lib/macroAiService';
+import { requestMacroAiIntel } from '../lib/macroAiService';
 import { MacroAiMarkdownViewer } from './macro/MacroAiMarkdownViewer';
 
 interface MacroAiDispatchModalProps {
@@ -56,12 +56,14 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
-  const [isFallbackNotice, setIsFallbackNotice] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [generatedAt, setGeneratedAt] = useState<string | null>(null);
 
   const curveSlopeBps = Number(((yield10Y - yield2Y) * 100).toFixed(0));
 
   const fetchDispatch = async () => {
     setIsLoading(true);
+    setErrorMessage(null);
     const dispatchPayload = {
       currentDate: new Date().toISOString().slice(0, 10),
       sessionPhase: 'Live Market Session',
@@ -78,24 +80,23 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
 
     try {
       const res = await requestMacroAiIntel('daily_macro_dispatch', dispatchPayload);
-      if (res && res.intel) {
+      if (res && res.success && res.intel) {
         setDispatchText(res.intel);
-        setIsFallbackNotice(Boolean(res.isFallback));
+        setGeneratedAt(res.generatedAt || new Date().toISOString());
       } else {
-        setDispatchText(getClientFallbackIntel('daily_macro_dispatch', dispatchPayload));
-        setIsFallbackNotice(true);
+        setDispatchText('');
+        setErrorMessage(res?.error || 'Unable to generate AI dispatch from backend.');
       }
-    } catch (e) {
-      console.warn('Macro AI dispatch falling back to local model:', e);
-      setDispatchText(getClientFallbackIntel('daily_macro_dispatch', dispatchPayload));
-      setIsFallbackNotice(true);
+    } catch (e: any) {
+      setDispatchText('');
+      setErrorMessage(e?.message || 'Network error generating AI dispatch.');
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isOpen && !dispatchText) {
+    if (isOpen) {
       fetchDispatch();
     }
   }, [isOpen]);
@@ -247,12 +248,35 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
                 Aggregating US 2Y & 10Y rate differentials, high-impact catalysts, and cross-asset liquidity flows.
               </p>
             </div>
+          ) : errorMessage ? (
+            <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold text-rose-300">Live AI Generation Unavailable</p>
+                  <p className="text-rose-200/90 leading-relaxed">{errorMessage}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={fetchDispatch}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Live Dispatch</span>
+              </button>
+            </div>
           ) : dispatchText ? (
             <div className="space-y-4">
-              {isFallbackNotice && (
-                <div className="px-3 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-[11px] text-blue-300 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>Synthesized via high-precision institutional algorithmic engine.</span>
+              {generatedAt && (
+                <div className="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-300 flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Generated live via Gemini AI</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-emerald-200/80">
+                    {new Date(generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
                 </div>
               )}
               <MacroAiMarkdownViewer content={dispatchText} />

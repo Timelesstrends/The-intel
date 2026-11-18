@@ -65,7 +65,10 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
     if (isRefreshingFeed) return;
     setIsRefreshingFeed(true);
     try {
-      const res = await apiFetch(`/api/bls-latest-feed${force ? '?force=true' : ''}`);
+      const cacheBuster = `_t=${Date.now()}`;
+      const res = await apiFetch(`/api/bls-latest-feed?${force ? 'force=true&' : ''}${cacheBuster}`, {
+        cache: 'no-store'
+      });
       if (res.ok) {
         const data = await res.json();
         if (data?.rawXml && typeof data.rawXml === 'string') {

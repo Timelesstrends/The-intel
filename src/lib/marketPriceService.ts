@@ -173,7 +173,9 @@ export function getAllMarketQuotes(): MarketQuotesMap {
  */
 export async function refreshMarketQuotes(): Promise<MarketQuotesMap> {
   try {
-    const res = await apiFetch('/api/live-market-prices');
+    const res = await apiFetch(`/api/live-market-prices?_t=${Date.now()}`, {
+      cache: 'no-store'
+    });
     if (!res.ok) {
       throw new Error(`Market quotes API returned HTTP ${res.status}`);
     }

@@ -64,17 +64,23 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/(macro-terminal-feed|historical-ohlcv|bls-indicators|market-sentiment)/,
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/') &&
+                (url.searchParams.get('force') === 'true' || url.searchParams.has('_t')),
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/api\/(macro-terminal-feed|historical-ohlcv|bls-latest-feed|market-sentiment|live-market-prices)/,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'intel-api-telemetry',
-                networkTimeoutSeconds: 4,
+                networkTimeoutSeconds: 12,
                 expiration: {
                   maxEntries: 32,
-                  maxAgeSeconds: 60 * 60,
+                  maxAgeSeconds: 60 * 15,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },

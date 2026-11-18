@@ -66,10 +66,12 @@ export interface MacroAiResponse {
   intel: string;
   isFallback: boolean;
   notice?: string;
+  error?: string;
   action: string;
+  generatedAt?: string;
 }
 
-// Client-side institutional quantitative fallback generator
+// Legacy client template helper retained for unit/type compatibility only
 export function getClientFallbackIntel(action: string, payload: any = {}): string {
   if (action === 'trade_idea_audit') {
     const asset = payload.asset || "Asset";
@@ -193,35 +195,51 @@ export async function requestMacroAiIntel(
   try {
     const res = await apiFetch('/api/gemini/macro-intel', {
       method: 'POST',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
-        'Accept': 'application/json'
+        'Accept': 'application/json',
+        'Cache-Control': 'no-cache',
       },
-      body: JSON.stringify({ action, payload })
+      body: JSON.stringify({ action, payload, requestedAt: Date.now() })
     });
 
     const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      // Non-JSON or error response (e.g. static server fallback returning HTML index.html)
-      console.warn(`[Macro AI Service] Non-JSON response received (${res.status}, ${contentType}). Activating local institutional model.`);
+    if (!contentType.includes('application/json')) {
       return {
-        success: true,
-        intel: getClientFallbackIntel(action, payload),
-        isFallback: true,
-        notice: 'Running on local institutional quantitative model.',
+        success: false,
+        intel: '',
+        isFallback: false,
+        error: `Backend AI endpoint returned non-JSON (${res.status}). Ensure your deployment includes the /api server routes or set VITE_API_BASE_URL.`,
         action
       };
     }
 
     const data = await res.json();
-    return data;
-  } catch (err: any) {
-    console.warn(`[Macro AI Service] Network or parsing exception (${err?.message}). Activating local fallback engine.`);
+    if (!res.ok || data?.success === false || !data?.intel) {
+      return {
+        success: false,
+        intel: '',
+        isFallback: false,
+        error: data?.error || `AI request failed with status ${res.status}.`,
+        action
+      };
+    }
+
     return {
       success: true,
-      intel: getClientFallbackIntel(action, payload),
-      isFallback: true,
-      notice: 'Running on local institutional quantitative model.',
+      intel: data.intel,
+      isFallback: Boolean(data.isFallback),
+      notice: data.notice,
+      generatedAt: data.generatedAt,
+      action
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      intel: '',
+      isFallback: false,
+      error: err?.message || 'Network error reaching the AI backend.',
       action
     };
   }

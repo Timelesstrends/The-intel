@@ -28,7 +28,7 @@ import {
 } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { apiFetch } from '../lib/api';
-import { generateLocalCritique, generateLocalDailySummary, generateLocalPlanAnalysis, generateLocalSyncedTrades } from '../lib/fallbacks';
+import { generateLocalSyncedTrades } from '../lib/fallbacks';
 import { TradeIdeaGlanceCard, LiveMarketContext } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
 import { CollapsiblePanel } from './CollapsiblePanel';
@@ -653,33 +653,32 @@ export default function InteractiveApp({
   const handleAnalyzeTradingPlan = async () => {
     try {
       setIsAnalyzingPlan(true);
-      let analysisText = "";
-      try {
-        const response = await apiFetch('/api/analyze-trading-plan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ plan: tradingPlan })
-        });
-        const contentType = response.headers.get("content-type");
-        if (response.ok && contentType && contentType.includes("application/json")) {
-          const data = await response.json();
-          if (data && data.analysis) {
-            analysisText = data.analysis;
-          }
-        }
-      } catch {
-        // Fall back to local plan analysis
+      const response = await apiFetch('/api/analyze-trading-plan', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache'
+        },
+        body: JSON.stringify({ plan: tradingPlan })
+      });
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(`AI plan audit endpoint unavailable on this host (HTTP ${response.status}).`);
+      }
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `AI plan audit failed (HTTP ${response.status}).`);
+      }
+      if (!data?.analysis) {
+        throw new Error("AI plan audit returned an empty response.");
       }
 
-      if (!analysisText) {
-        analysisText = generateLocalPlanAnalysis(tradingPlan);
-      }
-
-      setFeedbackText(analysisText);
+      setFeedbackText(data.analysis);
       setShowFeedbackModal(true);
     } catch (err: any) {
-      setTradeSuccessToast("Analysis notice: " + (err.message || 'Complete'));
-      setTimeout(() => setTradeSuccessToast(null), 4000);
+      setTradeSuccessToast("AI Plan Audit Error: " + (err?.message || 'Unable to reach AI service.'));
+      setTimeout(() => setTradeSuccessToast(null), 5000);
     } finally {
       setIsAnalyzingPlan(false);
     }
@@ -1099,7 +1098,9 @@ export default function InteractiveApp({
     // Ensure Guard & Journal also hydrates live macro telemetry if Macro Terminal hasn't mounted yet
     const fetchInitialMacroTelemetry = async () => {
       try {
-        const res = await apiFetch('/api/macro-terminal-feed');
+        const res = await apiFetch(`/api/macro-terminal-feed?_t=${Date.now()}`, {
+          cache: 'no-store'
+        });
         if (!res.ok) return;
         const ct = res.headers.get('content-type') || '';
         if (!ct.includes('application/json')) return;
@@ -1545,8 +1546,17 @@ export default function InteractiveApp({
     setFngLoading(true);
     setFngError(null);
     try {
-      const res = await apiFetch(`/api/market-sentiment${force ? '?force=true' : ''}`);
-      if (!res.ok) throw new Error("Failed to contact sentiment provider");
+      const cacheBuster = `_t=${Date.now()}`;
+      const path = force
+        ? `/api/market-sentiment?force=true&${cacheBuster}`
+        : `/api/market-sentiment?${cacheBuster}`;
+      const res = await apiFetch(path, {
+        cache: 'no-store'
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        throw new Error(`Sentiment endpoint unavailable (HTTP ${res.status})`);
+      }
       const json = await res.json();
       if (json && json.value !== undefined) {
         setFngData({
@@ -1568,25 +1578,26 @@ export default function InteractiveApp({
       } else {
         throw new Error("Invalid telemetry format received");
       }
-    } catch (err) {
-      console.warn("API call failed, mounting high-accuracy fallback:", err);
-      setFngData({
-        value: 64,
-        classification: 'Greed',
-        timestamp: String(Math.floor(Date.now() / 1000)),
-        timeUntilUpdate: '39400',
-        lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        source: 'Resilient Fallback'
-      });
+    } catch (err: any) {
+      console.warn("Live sentiment fetch failed:", err);
+      setFngError(err?.message || "Unable to fetch live market sentiment.");
     } finally {
       setFngLoading(false);
     }
   };
 
-  const fetchMacroTelemetry = async () => {
+  const fetchMacroTelemetry = async (force = false) => {
     try {
-      const res = await apiFetch('/api/macro-terminal-feed');
+      const cacheBuster = `_t=${Date.now()}`;
+      const path = force
+        ? `/api/macro-terminal-feed?force=true&${cacheBuster}`
+        : `/api/macro-terminal-feed?${cacheBuster}`;
+      const res = await apiFetch(path, {
+        cache: 'no-store'
+      });
       if (!res.ok) return;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return;
       const data = await res.json();
       if (data && data.success && data.crossMarketQuotes) {
         const q = data.crossMarketQuotes;
@@ -1602,7 +1613,7 @@ export default function InteractiveApp({
         });
       }
     } catch {
-      // resilient fallback preserved
+      // resilient error tolerance on background macro widget
     }
   };
 
@@ -1616,7 +1627,7 @@ export default function InteractiveApp({
   useEffect(() => {
     const handleGlobalRefresh = () => {
       fetchFngData(true);
-      fetchMacroTelemetry();
+      fetchMacroTelemetry(true);
     };
     const handleOpenCommandPalette = () => {
       setShowCommandPalace(true);
@@ -1786,9 +1797,9 @@ export default function InteractiveApp({
     localStorage.setItem('trademind_is_pro', JSON.stringify(isPro));
     localStorage.setItem('trademind_selected_wearable', selectedWearable);
     localStorage.setItem('trademind_wearable_synced', JSON.stringify(wearableSynced));
-    if (aiAnalysisOutput) {
+    if (aiAnalysisOutput && !aiAnalysisOutput.startsWith('⚠️')) {
       localStorage.setItem('trademind_ai_analysis', aiAnalysisOutput);
-    } else {
+    } else if (!aiAnalysisOutput) {
       localStorage.removeItem('trademind_ai_analysis');
     }
   }, [isPro, selectedWearable, wearableSynced, aiAnalysisOutput]);
@@ -1959,89 +1970,71 @@ export default function InteractiveApp({
     custom: 'Custom API Request Gateway'
   };
 
-  // --- TRADEMIND AI CO-PILOT ANALYSIS FUNCTION (Gemini-backed prompt simulator) ---
+  // --- TRADEMIND AI CO-PILOT ANALYSIS FUNCTION (Live Server-Side Gemini Behavioral Diagnostics) ---
   const triggerAiCoaching = async () => {
     setIsAnalyzingAi(true);
-    setAiAnalysisOutput('');
- 
-    const delay = (ms: number) => new Promise(res => setTimeout(res, ms));
-    
-    const providerName = agentLabelMap[activeAiAgent] || 'Google Gemini';
-    const activeModel = aiAgentConfigs[activeAiAgent]?.model || (
-      activeAiAgent === 'gemini' ? 'gemini-4-hydrogen' :
-      activeAiAgent === 'openai' ? 'gpt-4o-mini' :
-      activeAiAgent === 'claude' ? 'claude-3-5-sonnet-latest' :
-      activeAiAgent === 'openrouter' ? 'meta-llama/llama-3.1-8b-instruct:free' :
-      activeAiAgent === 'deepseek' ? 'deepseek-chat' :
-      activeAiAgent === 'qwen' ? 'qwen-plus' :
-      'llama3'
-    );
- 
-    const steps = [
-      `Accessing ${providerName} Secure API [Model: ${activeModel}]...`,
-      "Verifying credentials & handshaking Gateway protocol...",
-      "Compiling 7-day pre-flight checkins & diagnostic metrics...",
-      "Correlating sleep durations with account profit & loss lines...",
-      "Identifying repeating cognitive distortions (such as FOMO bias)...",
-      "Formulating behavioral safety clinical prescriptions..."
-    ];
- 
-    for (const step of steps) {
-      setAiAnalysisOutput(prev => prev + `[SYSTEM_INIT] ${step}\n`);
-      await delay(400);
-    }
- 
-    await delay(300);
- 
-    const totalTrades = trades.length;
-    const totalProfit = trades.reduce((a, b) => a + b.profitLoss, 0);
-    const winRate = totalTrades > 0 ? Math.round((trades.filter(t => t.profitLoss > 0).length / totalTrades) * 100) : 60;
-    const rulesFollowed = totalTrades > 0 ? trades.filter(t => t.ruleFollowed).length : 2;
-    const rulesPct = totalTrades > 0 ? Math.round((rulesFollowed / totalTrades) * 100) : 80;
-     
-    const biasTracker: Record<string, number> = {};
-    trades.forEach(t => {
-      t.biasesObserved?.forEach(b => {
-        biasTracker[b] = (biasTracker[b] || 0) + 1;
+    setAiAnalysisOutput('Compiling live behavioral telemetry & requesting Gemini diagnostics...\n');
+
+    try {
+      const totalTrades = trades.length;
+      const netPnl = Number(trades.reduce((a, b) => a + b.profitLoss, 0).toFixed(2));
+      const winRate = totalTrades > 0 ? Math.round((trades.filter(t => t.profitLoss > 0).length / totalTrades) * 100) : 0;
+      const rulesFollowed = totalTrades > 0 ? trades.filter(t => t.ruleFollowed).length : 0;
+      const rulesPct = totalTrades > 0 ? Math.round((rulesFollowed / totalTrades) * 100) : 0;
+      const bciScore = calculateBCIForDate(new Date().toISOString().split('T')[0]);
+
+      const biasTracker: Record<string, number> = {};
+      trades.forEach(t => {
+        t.biasesObserved?.forEach(b => {
+          biasTracker[b] = (biasTracker[b] || 0) + 1;
+        });
       });
-    });
-    const topBias = Object.entries(biasTracker).sort((a,b) => b[1] - a[1])[0]?.[0] || 'FOMO';
- 
-    const adviceText = `
-🧠 THE INTEL COGNITIVE REPORT & CLINICAL PRESCRIPTION
-Generated: ${new Date().toLocaleDateString()} | Cognitive Gateway: ${providerName} (${activeModel})
- 
-📊 BEHAVIORAL CONSISTENCY METRICS:
-• Consistency Index (BCI): ${calculateBCIForDate(new Date().toISOString().split('T')[0])}/100 range.
-• Execution Win Rate: ${winRate}% over ${totalTrades} documented sessions.
-• Rules Adherence Level: ${rulesPct}% (${rulesFollowed}/${totalTrades} orders strictly followed rules).
-• Prevalent Cognitive Bias: ${topBias} Bias.
- 
-🔍 CLINICAL BEHAVIORAL OBSERVATIONS:
-1. ${rulesPct < 80 ? `Critical safety gap identified. Your MQL terminal lock is armed, but your offline journals record rules-compliance deficits. The ${topBias} bias is driving excessive manual risk entries.` : `Superb adherence patterns! Your journal logs demonstrate solid impulse control. Morning pre-flight check-ins are perfectly guarding your prefrontal-cortex decision pathways.`}
-2. Physiological Drawdown Match: Sleep logs under 7.5 hours directly correlate with a drop in your trading performance. Sleep deprivation degrades your amgydala-hippocampus emotional safety shield, leading to a 2.3x surge in risk exposure.
-3. Elevated Stress Trigger: When pre-flight stress maps above ${stressToleranceThreshold}/10, manual trade adherence falls by 45%.
+      const topBias = Object.entries(biasTracker).sort((a, b) => b[1] - a[1])[0]?.[0] || 'None recorded';
 
-💡 ACTIONABLE COGNITIVE REMEDIES:
-1. DYNAMIC SYSTEM LOCKOUT: Instantly enforce a 15-minute conscious breathing cool-down lock following any trade recorded as a physical rules default.
-2. WEARABLE HARD LIMITS: Do not open live terminal risk orders if Samsung, Apple, or Honor Health indicates HRV below 45ms or less than 7.0 hours rest.
-3. CONSCIOUS RE-SHIELDING: State and write your setup expectation in your The Intel journal BEFORE submitting bids to the server.
+      const response = await apiFetch('/api/behavioral-diagnostics', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache'
+        },
+        body: JSON.stringify({
+          tradesCount: totalTrades,
+          winRate,
+          rulesPct,
+          netPnl,
+          bciScore,
+          topBias,
+          stressToleranceThreshold,
+          selectedWearable,
+          wearableSynced,
+          recentCheckIns: checkIns.slice(0, 5),
+          recentTrades: trades.slice(0, 8),
+          requestedAt: Date.now()
+        })
+      });
 
-Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
-`;
-
-    // Typewriter effect simulation
-    let currentIdx = 0;
-    setAiAnalysisOutput('');
-    const interval = setInterval(() => {
-      if (currentIdx < adviceText.length) {
-        setAiAnalysisOutput(prev => prev + adviceText.slice(currentIdx, currentIdx + 2));
-        currentIdx += 2;
-      } else {
-        clearInterval(interval);
-        setIsAnalyzingAi(false);
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(`AI diagnostics endpoint unavailable on this host (HTTP ${response.status}). Ensure backend API routes are active.`);
       }
-    }, 12);
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `AI diagnostics failed (HTTP ${response.status}).`);
+      }
+      if (!data?.report) {
+        throw new Error('Gemini returned an empty diagnostic report.');
+      }
+
+      const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const header = `LIVE GEMINI DIAGNOSTICS — Generated ${new Date().toLocaleDateString()} at ${timestamp}\nBCI: ${bciScore}/100 | Win Rate: ${winRate}% (${totalTrades} trades) | Rules: ${rulesPct}%\n${'—'.repeat(48)}\n\n`;
+      setAiAnalysisOutput(`${header}${data.report}`);
+    } catch (err: any) {
+      setAiAnalysisOutput(`⚠️ Unable to generate live behavioral diagnostics:\n${err?.message || 'Unknown error contacting server-side Gemini service.'}`);
+    } finally {
+      setIsAnalyzingAi(false);
+    }
   };
 
 
@@ -3406,41 +3399,42 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
     try {
       setCritiqueLoadingId(trade.tradeId);
       setCritiqueErrors(prev => ({ ...prev, [trade.tradeId]: "" }));
-      let critique = "";
 
-      try {
-        const response = await apiFetch("/api/critique", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(trade),
-        });
+      const response = await apiFetch("/api/critique", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-cache"
+        },
+        body: JSON.stringify(trade),
+      });
 
-        const contentType = response.headers.get("content-type");
-        if (response.ok && contentType && contentType.includes("application/json")) {
-          const data = await response.json();
-          if (data && data.critique) {
-            critique = data.critique;
-          }
-        }
-      } catch {
-        // Fall back to resilient local psychological critique generator
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(`AI critique endpoint unavailable on this host (HTTP ${response.status}).`);
       }
 
-      if (!critique) {
-        critique = generateLocalCritique(trade);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `AI critique failed (HTTP ${response.status}).`);
+      }
+      if (!data?.critique) {
+        throw new Error("AI critique returned an empty response.");
       }
 
-      setTrades(prev => prev.map(t => t.tradeId === trade.tradeId ? { ...t, critique } : t));
+      setTrades(prev => prev.map(t => t.tradeId === trade.tradeId ? { ...t, critique: data.critique } : t));
 
       setSimulationLogs(logs => [
-        `[${new Date().toLocaleTimeString()}] AI Critique generated successfully for trade ${trade.asset}.`,
+        `[${new Date().toLocaleTimeString()}] Live AI Critique generated for ${trade.asset}.`,
         ...logs
       ]);
     } catch (err: any) {
-      console.error(err);
-      // Even if outer fails, apply local critique directly
-      const fallback = generateLocalCritique(trade);
-      setTrades(prev => prev.map(t => t.tradeId === trade.tradeId ? { ...t, critique: fallback } : t));
+      console.error("Quick critique failed:", err);
+      setCritiqueErrors(prev => ({
+        ...prev,
+        [trade.tradeId]: err?.message || "Unable to generate AI trade critique."
+      }));
     } finally {
       setCritiqueLoadingId(null);
     }
@@ -3460,53 +3454,47 @@ Diagnostics certified by The Intel Clinical Modules. Stay disciplined.
         throw new Error("You must first record or log trade sessions on this day to synthesize an AI summary.");
       }
 
-      // Find check-in if any for this day
       const dayCheckIn = checkIns.find(c => c.date === dateStr);
 
-      let summary = "";
-      try {
-        const response = await apiFetch("/api/daily-summary", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            trades: dayTrades,
-            date: dateStr,
-            readinessScore: dayCheckIn?.readinessScore,
-            checkInExplanation: dayCheckIn?.explanation
-          }),
-        });
+      const response = await apiFetch("/api/daily-summary", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-cache"
+        },
+        body: JSON.stringify({
+          trades: dayTrades,
+          date: dateStr,
+          readinessScore: dayCheckIn?.readinessScore,
+          checkInExplanation: dayCheckIn?.explanation
+        }),
+      });
 
-        const contentType = response.headers.get("content-type");
-        if (response.ok && contentType && contentType.includes("application/json")) {
-          const data = await response.json();
-          if (data && data.summary) {
-            summary = data.summary;
-          }
-        }
-      } catch {
-        // Fall back to resilient local session recap generator
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(`Daily recap AI endpoint unavailable on this host (HTTP ${response.status}).`);
       }
 
-      if (!summary) {
-        summary = generateLocalDailySummary(
-          dayTrades,
-          dateStr,
-          dayCheckIn?.readinessScore,
-          dayCheckIn?.explanation
-        );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `AI daily recap failed (HTTP ${response.status}).`);
+      }
+      if (!data?.summary) {
+        throw new Error("AI daily recap returned an empty response.");
       }
 
-      const updated = { ...dailySummaries, [dateStr]: summary };
+      const updated = { ...dailySummaries, [dateStr]: data.summary };
       setDailySummaries(updated);
       localStorage.setItem('trademind_daily_summaries', JSON.stringify(updated));
 
       setSimulationLogs(logs => [
-        `[${new Date().toLocaleTimeString()}] AI Daily Session Recap compiled successfully for ${dateStr}.`,
+        `[${new Date().toLocaleTimeString()}] Live AI Daily Session Recap compiled for ${dateStr}.`,
         ...logs
       ]);
     } catch (err: any) {
-      console.error(err);
-      setRecapError(err.message || "Failed to compile journal recap.");
+      console.error("Daily summary failed:", err);
+      setRecapError(err?.message || "Failed to compile live AI journal recap.");
     } finally {
       setRecapLoading(false);
     }

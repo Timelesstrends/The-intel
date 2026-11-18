@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/[...slug].ts": {
+      "maxDuration": 30
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/).*)",

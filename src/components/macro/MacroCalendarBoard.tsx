@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -164,79 +164,94 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
   onOpenAiDispatch
 }) => {
   const todayStr = useMemo(() => getLocalTodayStr(), []);
-  const [layoutMode, setLayoutMode] = useState<'calendar' | 'list'>('calendar');
+  const [layoutMode, setLayoutMode] = useState<'calendar' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 'list' : 'calendar'
+  );
   const [gridSpan, setGridSpan] = useState<'month' | 'week'>('month');
   const [showFilterBar, setShowFilterBar] = useState<boolean>(false);
 
   // Normalized dataset based on CORE_19_PHASE vs FULL_LIVE_FEED
   const normalizedItems = useMemo<NormalizedCalendarItem[]>(() => {
-    if (calendarViewMode === 'CORE_19_PHASE') {
-      return filteredEvents.map((ev) => {
-        const isSelected = ev.id === selectedEventId;
-        const effectiveActual = isSelected && simulatedActual !== null ? simulatedActual : ev.actual;
-        const delta = effectiveActual !== null ? Number((effectiveActual - ev.forecast).toFixed(2)) : null;
-        const impUpper = String(ev.importance || 'HIGH').toUpperCase();
-        const importance: NormalizedCalendarItem['importance'] =
-          impUpper === 'CRITICAL' ? 'CRITICAL' : impUpper === 'HIGH' ? 'HIGH' : impUpper === 'MEDIUM' ? 'MEDIUM' : 'LOW';
+    const rawList: NormalizedCalendarItem[] =
+      calendarViewMode === 'CORE_19_PHASE'
+        ? filteredEvents.map((ev) => {
+            const isSelected = ev.id === selectedEventId;
+            const effectiveActual = isSelected && simulatedActual !== null ? simulatedActual : ev.actual;
+            const delta = effectiveActual !== null ? Number((effectiveActual - ev.forecast).toFixed(2)) : null;
+            const impUpper = String(ev.importance || 'HIGH').toUpperCase();
+            const importance: NormalizedCalendarItem['importance'] =
+              impUpper === 'CRITICAL' ? 'CRITICAL' : impUpper === 'HIGH' ? 'HIGH' : impUpper === 'MEDIUM' ? 'MEDIUM' : 'LOW';
 
-        return {
-          key: `core_${ev.id}`,
-          kind: 'core',
-          currency: ev.country || 'USD',
-          coreEvent: ev,
-          id: ev.id,
-          date: (ev.date || '').slice(0, 10),
-          time: ev.releaseTime || '08:30 EDT',
-          title: ev.title,
-          shortTitle: shortenEventName(ev.shortName || ev.title),
-          agency: ev.sourceAgency || 'Official Release',
-          category: ev.category,
-          importance,
-          status: ev.status === 'RELEASED' ? 'RELEASED' : 'UPCOMING',
-          prevText: `${ev.previous}${ev.unit}`,
-          fcstText: `${ev.forecast}${ev.unit}`,
-          actualText: effectiveActual !== null ? `${effectiveActual}${ev.unit}` : null,
-          surpriseDelta: delta,
-          unit: ev.unit,
-          higherIsHawkish: ev.higherIsHawkish
-        };
-      });
-    }
+            return {
+              key: `core_${ev.id}`,
+              kind: 'core',
+              currency: ev.country || 'USD',
+              coreEvent: ev,
+              id: ev.id,
+              date: (ev.date || '').slice(0, 10),
+              time: ev.releaseTime || '08:30 EDT',
+              title: ev.title,
+              shortTitle: shortenEventName(ev.shortName || ev.title),
+              agency: ev.sourceAgency || 'Official Release',
+              category: ev.category,
+              importance,
+              status: ev.status === 'RELEASED' ? 'RELEASED' : 'UPCOMING',
+              prevText: `${ev.previous}${ev.unit}`,
+              fcstText: `${ev.forecast}${ev.unit}`,
+              actualText: effectiveActual !== null ? `${effectiveActual}${ev.unit}` : null,
+              surpriseDelta: delta,
+              unit: ev.unit,
+              higherIsHawkish: ev.higherIsHawkish
+            };
+          })
+        : filteredLiveWeeklyFeed.map((item, idx) => {
+            const dateStr = (item.releaseDate || (item.dateIso ? item.dateIso.slice(0, 10) : '')).slice(0, 10);
+            const delta =
+              item.actualNum !== null && item.forecastNum !== null
+                ? Number((item.actualNum - item.forecastNum).toFixed(2))
+                : null;
+            const impUpper = String(item.impact || 'HIGH').toUpperCase();
+            const importance: NormalizedCalendarItem['importance'] =
+              impUpper === 'CRITICAL' ? 'CRITICAL' : impUpper === 'HIGH' ? 'HIGH' : impUpper === 'MEDIUM' ? 'MEDIUM' : 'LOW';
+            const titleLower = item.title.toLowerCase();
 
-    return filteredLiveWeeklyFeed.map((item, idx) => {
-      const dateStr = (item.releaseDate || (item.dateIso ? item.dateIso.slice(0, 10) : '')).slice(0, 10);
-      const delta =
-        item.actualNum !== null && item.forecastNum !== null
-          ? Number((item.actualNum - item.forecastNum).toFixed(2))
-          : null;
-      const impUpper = String(item.impact || 'HIGH').toUpperCase();
-      const importance: NormalizedCalendarItem['importance'] =
-        impUpper === 'CRITICAL' ? 'CRITICAL' : impUpper === 'HIGH' ? 'HIGH' : impUpper === 'MEDIUM' ? 'MEDIUM' : 'LOW';
-      const titleLower = item.title.toLowerCase();
+            return {
+              key: `live_${item.id}_${idx}`,
+              kind: 'live',
+              currency: item.currency || 'USD',
+              liveItem: item,
+              id: item.id,
+              date: dateStr,
+              time: item.releaseTime || '08:30 EDT',
+              title: item.period ? `${item.title} (${item.period})` : item.title,
+              shortTitle: shortenEventName(item.title),
+              agency: item.sourceAgency || 'Official Central Bank',
+              category: item.category || 'Macro',
+              importance,
+              status: item.status,
+              prevText: item.rawPrevious || '—',
+              fcstText: item.rawForecast || '—',
+              actualText: item.rawActual || null,
+              surpriseDelta: delta,
+              unit: item.unit || '',
+              higherIsHawkish: !titleLower.includes('unemployment') && !titleLower.includes('claims')
+            };
+          });
 
-      return {
-        key: `live_${item.id}_${idx}`,
-        kind: 'live',
-        currency: item.currency || 'USD',
-        liveItem: item,
-        id: item.id,
-        date: dateStr,
-        time: item.releaseTime || '08:30 EDT',
-        title: item.period ? `${item.title} (${item.period})` : item.title,
-        shortTitle: shortenEventName(item.title),
-        agency: item.sourceAgency || 'Official Central Bank',
-        category: item.category || 'Macro',
-        importance,
-        status: item.status,
-        prevText: item.rawPrevious || '—',
-        fcstText: item.rawForecast || '—',
-        actualText: item.rawActual || null,
-        surpriseDelta: delta,
-        unit: item.unit || '',
-        higherIsHawkish: !titleLower.includes('unemployment') && !titleLower.includes('claims')
-      };
+    // Sort upcoming/today releases ascending (nearest catalyst first), then past released prints descending
+    return [...rawList].sort((a, b) => {
+      const aIsUpcoming = a.date >= todayStr && a.status === 'UPCOMING';
+      const bIsUpcoming = b.date >= todayStr && b.status === 'UPCOMING';
+      if (aIsUpcoming && !bIsUpcoming) return -1;
+      if (!aIsUpcoming && bIsUpcoming) return 1;
+      if (aIsUpcoming && bIsUpcoming) {
+        const cmp = a.date.localeCompare(b.date);
+        return cmp !== 0 ? cmp : a.time.localeCompare(b.time);
+      }
+      const cmp = b.date.localeCompare(a.date);
+      return cmp !== 0 ? cmp : b.time.localeCompare(a.time);
     });
-  }, [calendarViewMode, filteredEvents, filteredLiveWeeklyFeed, selectedEventId, simulatedActual]);
+  }, [calendarViewMode, filteredEvents, filteredLiveWeeklyFeed, selectedEventId, simulatedActual, todayStr]);
 
   // Index normalized items by YYYY-MM-DD
   const itemsByDate = useMemo<Map<string, NormalizedCalendarItem[]>>(() => {
@@ -255,15 +270,19 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
   const [selectedDayStr, setSelectedDayStr] = useState<string>(() => {
     return todayStr;
   });
+  const userPickedDayRef = useRef<boolean>(false);
 
-  // Auto-select nearest day with events when month cursor or feed changes (unless user clicked a day in that month)
+  // Auto-select nearest active trading day with events when month loads or today is an empty weekend
   useEffect(() => {
     const monthPrefix = `${cursorDate.getFullYear()}-${String(cursorDate.getMonth() + 1).padStart(2, '0')}`;
-    if (selectedDayStr.startsWith(monthPrefix) && itemsByDate.has(selectedDayStr)) return;
+    const inVisibleMonth = selectedDayStr.startsWith(monthPrefix);
+    if (inVisibleMonth && itemsByDate.has(selectedDayStr)) return;
+    if (inVisibleMonth && userPickedDayRef.current) return;
+
     const datesInMonth = Array.from<string>(itemsByDate.keys())
       .filter((d) => d.startsWith(monthPrefix))
       .sort();
-    if (datesInMonth.length > 0 && !selectedDayStr.startsWith(monthPrefix)) {
+    if (datesInMonth.length > 0 && (!inVisibleMonth || !itemsByDate.has(selectedDayStr))) {
       const nextOrToday = datesInMonth.find((d) => d >= todayStr) || datesInMonth[datesInMonth.length - 1];
       setSelectedDayStr(nextOrToday);
     }
@@ -321,9 +340,11 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
       const prev = parseYmd(selectedDayStr || todayStr);
       prev.setDate(prev.getDate() - 7);
       const nextYmd = toYmd(prev);
+      userPickedDayRef.current = true;
       setSelectedDayStr(nextYmd);
       setCursorDate(prev);
     } else {
+      userPickedDayRef.current = false;
       const prevMonth = new Date(cursorDate.getFullYear(), cursorDate.getMonth() - 1, 1);
       setCursorDate(prevMonth);
     }
@@ -334,15 +355,18 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
       const next = parseYmd(selectedDayStr || todayStr);
       next.setDate(next.getDate() + 7);
       const nextYmd = toYmd(next);
+      userPickedDayRef.current = true;
       setSelectedDayStr(nextYmd);
       setCursorDate(next);
     } else {
+      userPickedDayRef.current = false;
       const nextMonth = new Date(cursorDate.getFullYear(), cursorDate.getMonth() + 1, 1);
       setCursorDate(nextMonth);
     }
   };
 
   const jumpToToday = () => {
+    userPickedDayRef.current = false;
     const now = parseYmd(todayStr);
     setCursorDate(now);
     setSelectedDayStr(todayStr);
@@ -706,7 +730,10 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
                   return (
                     <div
                       key={cell.ymd}
-                      onClick={() => setSelectedDayStr(cell.ymd)}
+                      onClick={() => {
+                        userPickedDayRef.current = true;
+                        setSelectedDayStr(cell.ymd);
+                      }}
                       className={`min-h-[54px] sm:min-h-[92px] p-1 sm:p-1.5 transition cursor-pointer flex flex-col justify-between ${
                         !cell.inMonth ? 'opacity-35 bg-black/20' : ''
                       } ${
@@ -813,7 +840,10 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
                 return (
                   <div
                     key={day.ymd}
-                    onClick={() => setSelectedDayStr(day.ymd)}
+                    onClick={() => {
+                      userPickedDayRef.current = true;
+                      setSelectedDayStr(day.ymd);
+                    }}
                     className={`rounded-xl border p-2.5 space-y-2 transition cursor-pointer ${
                       isSelected
                         ? 'bg-[#7C4DFF]/10 border-[#7C4DFF]/50'

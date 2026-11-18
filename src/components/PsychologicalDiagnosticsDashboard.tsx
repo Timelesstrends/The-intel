@@ -86,7 +86,14 @@ export default function PsychologicalDiagnosticsDashboard({
   const fetchMarketSentiment = async (force = false) => {
     setLoadingSentiment(true);
     try {
-      const response = await apiFetch(`/api/market-sentiment${force ? '?force=true' : ''}`);
+      const cacheBuster = `_t=${Date.now()}`;
+      const response = await apiFetch(`/api/market-sentiment?${force ? 'force=true&' : ''}${cacheBuster}`, {
+        cache: 'no-store'
+      });
+      const ct = response.headers.get('content-type') || '';
+      if (!response.ok || !ct.includes('application/json')) {
+        throw new Error(`Sentiment API returned HTTP ${response.status}`);
+      }
       const json = await response.json();
       if (json && json.value !== undefined) {
         setSentiment({

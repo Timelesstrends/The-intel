@@ -13,7 +13,7 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
-import { requestMacroAiIntel, getClientFallbackIntel } from '../../lib/macroAiService';
+import { requestMacroAiIntel } from '../../lib/macroAiService';
 import { MacroAiMarkdownViewer } from './MacroAiMarkdownViewer';
 
 interface MacroAiTradeAuditorModalProps {
@@ -45,10 +45,12 @@ export const MacroAiTradeAuditorModal: React.FC<MacroAiTradeAuditorModalProps> =
   const [auditIntel, setAuditIntel] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const fetchAudit = async () => {
     if (!tradeIdea) return;
     setIsLoading(true);
+    setErrorMessage(null);
     const auditPayload = {
       asset: tradeIdea.asset,
       direction: tradeIdea.direction,
@@ -65,14 +67,15 @@ export const MacroAiTradeAuditorModal: React.FC<MacroAiTradeAuditorModalProps> =
 
     try {
       const res = await requestMacroAiIntel('trade_idea_audit', auditPayload);
-      if (res && res.intel) {
+      if (res && res.success && res.intel) {
         setAuditIntel(res.intel);
       } else {
-        setAuditIntel(getClientFallbackIntel('trade_idea_audit', auditPayload));
+        setAuditIntel('');
+        setErrorMessage(res?.error || 'Unable to generate AI trade audit from backend.');
       }
-    } catch (e) {
-      console.warn('Macro AI trade auditor falling back to local model:', e);
-      setAuditIntel(getClientFallbackIntel('trade_idea_audit', auditPayload));
+    } catch (e: any) {
+      setAuditIntel('');
+      setErrorMessage(e?.message || 'Network error generating AI trade audit.');
     } finally {
       setIsLoading(false);
     }
@@ -82,7 +85,7 @@ export const MacroAiTradeAuditorModal: React.FC<MacroAiTradeAuditorModalProps> =
     if (isOpen && tradeIdea) {
       fetchAudit();
     }
-  }, [isOpen, tradeIdea?.asset, tradeIdea?.direction]);
+  }, [isOpen, tradeIdea?.asset, tradeIdea?.direction, tradeIdea?.thesis]);
 
   const handleCopy = () => {
     if (!auditIntel) return;
@@ -182,6 +185,24 @@ export const MacroAiTradeAuditorModal: React.FC<MacroAiTradeAuditorModalProps> =
               <p className="text-xs text-slate-400 max-w-sm">
                 Testing thesis against real yield trajectories, dollar pressure, and retail liquidity stop clusters.
               </p>
+            </div>
+          ) : errorMessage ? (
+            <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 space-y-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-rose-300">Live AI Trade Audit Unavailable</p>
+                  <p className="text-rose-200/90 leading-relaxed mt-1">{errorMessage}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={fetchAudit}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Audit</span>
+              </button>
             </div>
           ) : auditIntel ? (
             <MacroAiMarkdownViewer content={auditIntel} />
