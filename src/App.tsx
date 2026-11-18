@@ -165,32 +165,29 @@ export default function App() {
   };
 
   const handleToggleSound = () => {
-    setSoundEnabled(prev => {
-      const next = !prev;
-      localStorage.setItem('trademind_sound', String(next));
-      window.dispatchEvent(new CustomEvent('trademind-sound-toggled', { detail: next }));
-      return next;
-    });
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    localStorage.setItem('trademind_sound', String(next));
+    window.dispatchEvent(new CustomEvent('trademind-sound-toggled', { detail: next }));
   };
 
   const handleUpdateDisplayPreferences = (updates: Partial<DisplayPreferences>) => {
-    setDisplayPreferences(prev => {
-      const next = { ...prev, ...updates };
-      localStorage.setItem('trademind_display_prefs', JSON.stringify(next));
-      if (updates.soundEnabled !== undefined) {
-        localStorage.setItem('trademind_sound', String(updates.soundEnabled));
-        setSoundEnabled(updates.soundEnabled);
-      }
-      if (updates.theme !== undefined) {
-        localStorage.setItem('trademind_theme', updates.theme);
-        window.dispatchEvent(new CustomEvent('trademind-theme-changed', { detail: updates.theme }));
-      }
-      if (updates.isFocusMode !== undefined) {
-        localStorage.setItem('trademind_view_mode', updates.isFocusMode ? 'simple' : 'pro');
-        window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: updates.isFocusMode }));
-      }
-      return next;
-    });
+    const next = { ...displayPreferences, ...updates };
+    setDisplayPreferences(next);
+    localStorage.setItem('trademind_display_prefs', JSON.stringify(next));
+    if (updates.soundEnabled !== undefined) {
+      localStorage.setItem('trademind_sound', String(updates.soundEnabled));
+      setSoundEnabled(updates.soundEnabled);
+      window.dispatchEvent(new CustomEvent('trademind-sound-toggled', { detail: updates.soundEnabled }));
+    }
+    if (updates.theme !== undefined) {
+      localStorage.setItem('trademind_theme', updates.theme);
+      window.dispatchEvent(new CustomEvent('trademind-theme-changed', { detail: updates.theme }));
+    }
+    if (updates.isFocusMode !== undefined) {
+      localStorage.setItem('trademind_view_mode', updates.isFocusMode ? 'simple' : 'pro');
+      window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: updates.isFocusMode }));
+    }
   };
 
   const handleToggleFocusMode = () => {

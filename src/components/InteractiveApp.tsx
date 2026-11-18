@@ -1020,12 +1020,10 @@ export default function InteractiveApp({
   }, []);
 
   const toggleDashboardMode = () => {
-    setIsSimpleDashboardMode(prev => {
-      const next = !prev;
-      localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
-      window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: next }));
-      return next;
-    });
+    const next = !isSimpleDashboardMode;
+    setIsSimpleDashboardMode(next);
+    localStorage.setItem('trademind_view_mode', next ? 'simple' : 'pro');
+    window.dispatchEvent(new CustomEvent('trademind-view-mode-changed', { detail: next }));
   };
 
   // Interactive UI Temp States
@@ -2091,49 +2089,43 @@ export default function InteractiveApp({
 
   // Cooldown countdown timer logic
   useEffect(() => {
-    let timer: any;
-    if (cooldownActive && cooldownRemaining > 0) {
-      timer = setInterval(() => {
-        setCooldownRemaining(prev => {
-          if (prev <= 1) {
-            setCooldownActive(false);
-            apiFetch('/api/lock-status', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                userId: user?.userId || 'u_guest',
-                locked: false,
-                minutes: 0,
-                reason: ''
-              })
-            }).catch(() => {});
-            setSimulationLogs(logs => [
-              `[${new Date().toLocaleTimeString()}] Cooldown timer completed.`,
-              `[${new Date().toLocaleTimeString()}] MT4/MT5 account unlocked automatically. Terminal autotrading reinstated.`,
-              ...logs
-            ]);
-            return 0;
-          }
-          return prev - 1;
-        });
-
-        // Box breathing cycle update (Features 4)
-        setBreathingTimer(bt => {
-          if (bt <= 1) {
-            setBreathingPhase(curr => {
-              if (curr === 'Inhale') return 'Hold';
-              if (curr === 'Hold') return 'Exhale';
-              if (curr === 'Exhale') return 'Hold_Out';
-              return 'Inhale';
-            });
-            return 4;
-          }
-          return bt - 1;
-        });
-      }, 1000);
+    if (!cooldownActive) return;
+    if (cooldownRemaining <= 0) {
+      setCooldownActive(false);
+      apiFetch('/api/lock-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: user?.userId || 'u_guest',
+          locked: false,
+          minutes: 0,
+          reason: ''
+        })
+      }).catch(() => {});
+      setSimulationLogs(logs => [
+        `[${new Date().toLocaleTimeString()}] Cooldown timer completed.`,
+        `[${new Date().toLocaleTimeString()}] MT4/MT5 account unlocked automatically. Terminal autotrading reinstated.`,
+        ...logs
+      ]);
+      return;
     }
-    return () => clearInterval(timer);
-  }, [cooldownActive, cooldownRemaining]);
+
+    const timer = setTimeout(() => {
+      setCooldownRemaining(prev => Math.max(0, prev - 1));
+      if (breathingTimer <= 1) {
+        setBreathingTimer(4);
+        setBreathingPhase(curr => {
+          if (curr === 'Inhale') return 'Hold';
+          if (curr === 'Hold') return 'Exhale';
+          if (curr === 'Exhale') return 'Hold_Out';
+          return 'Inhale';
+        });
+      } else {
+        setBreathingTimer(bt => bt - 1);
+      }
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownActive, cooldownRemaining, breathingTimer, user?.userId]);
 
   // Auto skip Splash to Login/Onboarding or dashboard if user already set
   useEffect(() => {
@@ -5096,23 +5088,21 @@ export default function InteractiveApp({
   };
 
   const handlePrevMonth = () => {
-    setCalendarMonth(prev => {
-      if (prev === 0) {
-        setCalendarYear(y => y - 1);
-        return 11;
-      }
-      return prev - 1;
-    });
+    if (calendarMonth === 0) {
+      setCalendarMonth(11);
+      setCalendarYear(y => y - 1);
+    } else {
+      setCalendarMonth(calendarMonth - 1);
+    }
   };
 
   const handleNextMonth = () => {
-    setCalendarMonth(prev => {
-      if (prev === 11) {
-        setCalendarYear(y => y + 1);
-        return 0;
-      }
-      return prev + 1;
-    });
+    if (calendarMonth === 11) {
+      setCalendarMonth(0);
+      setCalendarYear(y => y + 1);
+    } else {
+      setCalendarMonth(calendarMonth + 1);
+    }
   };
 
   if (isAppLocked && appLockCode) {
