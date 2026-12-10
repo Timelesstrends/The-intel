@@ -156,8 +156,8 @@ export interface UnifiedDirectionResult {
 /**
  * Single deterministic directional resolver shared across:
  * - TradeIdeaGlanceCard (Macro Context Edge in Radar & Guard)
- * - TechnicalTerminalDashboard (Charts, Kronos Trajectory, Liquidity & Auditor)
- * - MacroProtocolWorkbench & MacroEventModal (Kronos Chart & Trade Logging)
+ * - TechnicalTerminalDashboard (Charts, Liquidity & Risk Sizing)
+ * - MacroProtocolWorkbench & MacroEventModal (Protocol Analysis & Trade Logging)
  */
 export function resolveUnifiedAssetDirection(
   rawSymbol: string,

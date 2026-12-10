@@ -2423,6 +2423,121 @@ export const INITIAL_MACRO_EVENTS: MacroNewsEvent[] = [
   }
 ];
 
+export function formatScheduledTitleWithDate(title: string, dateStr: string, period?: string): string {
+  if (!title) return title;
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  let monthLabel = period?.trim() || '';
+  if (!monthLabel && /^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+    const mIdx = parseInt(dateStr.slice(5, 7), 10) - 1;
+    if (mIdx >= 0 && mIdx < 12) {
+      monthLabel = monthNames[mIdx];
+    }
+  }
+  if (!monthLabel) return title;
+  return title
+    .replace(/\((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+Scheduled\)/gi, `(${monthLabel} Scheduled)`)
+    .replace(/\((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+Upcoming\)/gi, `(${monthLabel} Upcoming)`);
+}
+
+export function sanitizeMacroEventRecord(ev: MacroNewsEvent, todayStr: string): MacroNewsEvent {
+  const evDate = (ev.date || '').slice(0, 10);
+  const isStrictlyFuture = Boolean(evDate && todayStr && evDate > todayStr);
+  if (!isStrictlyFuture) {
+    return ev;
+  }
+
+  const nextTitle = formatScheduledTitleWithDate(ev.title, evDate, ev.period);
+  const nextShort = formatScheduledTitleWithDate(ev.shortName, evDate, ev.period);
+  const needsReset = ev.status === 'RELEASED' || ev.actual !== null;
+  const cleanedComponents = Array.isArray(ev.components)
+    ? ev.components.map((comp) => ({
+        ...comp,
+        actual: comp.forecast,
+      }))
+    : ev.components;
+
+  if (!needsReset && nextTitle === ev.title && nextShort === ev.shortName) {
+    return ev;
+  }
+
+  return {
+    ...ev,
+    title: nextTitle,
+    shortName: nextShort,
+    status: 'UPCOMING',
+    actual: null,
+    components: cleanedComponents,
+  };
+}
+
+export function applyBlsRecordsToEvents(
+  events: MacroNewsEvent[],
+  records: Array<{ mappedCoreId?: string; valueNum: number | null; period?: string }>,
+  todayStr: string
+): MacroNewsEvent[] {
+  const byCoreId = new Map<string, { valueNum: number; period?: string }>();
+  for (const r of records) {
+    if (r.mappedCoreId && r.valueNum !== null && Number.isFinite(r.valueNum)) {
+      byCoreId.set(r.mappedCoreId, { valueNum: r.valueNum, period: r.period });
+    }
+  }
+
+  return events.map((ev) => {
+    const evDate = (ev.date || '').slice(0, 10);
+    // Strict guard: never overwrite upcoming/future calendar events with prior BLS actuals
+    if (ev.id.endsWith('_upcoming') || ev.status === 'UPCOMING' || (evDate && evDate > todayStr)) {
+      return ev;
+    }
+
+    if (ev.id === 'evt_nfp') {
+      const nfpRec = byCoreId.get('nfp');
+      const unempRec = byCoreId.get('unemployment_rate');
+      const aheRec = byCoreId.get('average_hourly_earnings');
+      if (!nfpRec && !unempRec && !aheRec) return ev;
+
+      return {
+        ...ev,
+        actual: nfpRec ? nfpRec.valueNum : ev.actual,
+        period: nfpRec?.period || ev.period,
+        status: 'RELEASED',
+        components: ev.components.map((comp) => {
+          if (unempRec && comp.id === 'nfp_unemployment') {
+            return { ...comp, actual: unempRec.valueNum };
+          }
+          if (aheRec && comp.id === 'nfp_wages_mom') {
+            return { ...comp, actual: aheRec.valueNum };
+          }
+          return comp;
+        }),
+      };
+    }
+
+    if (ev.id === 'evt_cpi_released') {
+      const cpiRec = byCoreId.get('cpi_headline');
+      if (!cpiRec) return ev;
+      return {
+        ...ev,
+        actual: cpiRec.valueNum,
+        period: cpiRec.period || ev.period,
+        status: 'RELEASED',
+      };
+    }
+
+    if (ev.id === 'evt_ppi') {
+      const ppiRec = byCoreId.get('ppi_final_demand');
+      if (!ppiRec) return ev;
+      return {
+        ...ev,
+        actual: ppiRec.valueNum,
+        period: ppiRec.period || ev.period,
+        status: 'RELEASED',
+      };
+    }
+
+    return ev;
+  });
+}
+
 /**
  * Deterministic 19-Phase Macro Event Protocol & Snapshot Analysis Engine
  * Implements every formula, decision tree, component divergence rule, and cross-market confirmation test from the PDF.
@@ -2432,6 +2547,11 @@ export function computeEventMacroAnalysis(
   overrideActual?: number | null,
   customScoresOverride?: Partial<MacroScoreBreakdown>
 ): SnapshotAnalysisResult {
+  const isPreRelease =
+    event.status === 'UPCOMING' &&
+    event.actual === null &&
+    (overrideActual === undefined || overrideActual === null);
+
   const effectiveActual =
     overrideActual !== undefined && overrideActual !== null
       ? overrideActual
@@ -2439,13 +2559,13 @@ export function computeEventMacroAnalysis(
       ? event.actual
       : event.forecast;
 
-  const surpriseDelta = Number((effectiveActual - event.forecast).toFixed(3));
+  const surpriseDelta = isPreRelease ? 0 : Number((effectiveActual - event.forecast).toFixed(3));
   const denom = Math.abs(event.forecast) > 0.001 ? Math.abs(event.forecast) : 1;
-  const rawSurprisePct = Math.abs((surpriseDelta / denom) * 100);
+  const rawSurprisePct = isPreRelease ? 0 : Math.abs((surpriseDelta / denom) * 100);
   const surprisePercent = Number(rawSurprisePct.toFixed(1));
 
   let surpriseDirection: 'POSITIVE_BEAT' | 'NEGATIVE_MISS' | 'IN_LINE' = 'IN_LINE';
-  if (Math.abs(surpriseDelta) <= 0.0001 || rawSurprisePct < 0.8) {
+  if (isPreRelease || Math.abs(surpriseDelta) <= 0.0001 || rawSurprisePct < 0.8) {
     surpriseDirection = 'IN_LINE';
   } else if (surpriseDelta > 0) {
     surpriseDirection = 'POSITIVE_BEAT';
@@ -2454,29 +2574,31 @@ export function computeEventMacroAnalysis(
   }
 
   // Page 73: Surprise Magnitude (<5% Small, 5-10% Moderate, 10-20% Large, >20% Extreme)
-  // Note: For inflation YoY or Fed rate, a 0.2% deviation on 2.6% is ~7.7% (Moderate/Large); we also weight by basis points for CPI/FOMC.
   let effectivePctForMagnitude = rawSurprisePct;
-  if (event.code === 'CPI' || event.code === 'PCE' || event.code === 'PPI') {
-    effectivePctForMagnitude = Math.max(rawSurprisePct, Math.abs(surpriseDelta) * 65);
-  } else if (event.code === 'FOMC') {
-    effectivePctForMagnitude = Math.abs(surpriseDelta) * 80;
+  if (!isPreRelease) {
+    if (event.code === 'CPI' || event.code === 'PCE' || event.code === 'PPI') {
+      effectivePctForMagnitude = Math.max(rawSurprisePct, Math.abs(surpriseDelta) * 65);
+    } else if (event.code === 'FOMC') {
+      effectivePctForMagnitude = Math.abs(surpriseDelta) * 80;
+    }
   }
 
   let surpriseMagnitude: 'Small' | 'Moderate' | 'Large' | 'Extreme' = 'Small';
-  if (effectivePctForMagnitude >= 20) surpriseMagnitude = 'Extreme';
-  else if (effectivePctForMagnitude >= 10) surpriseMagnitude = 'Large';
-  else if (effectivePctForMagnitude >= 5) surpriseMagnitude = 'Moderate';
-  else surpriseMagnitude = 'Small';
+  if (!isPreRelease) {
+    if (effectivePctForMagnitude >= 20) surpriseMagnitude = 'Extreme';
+    else if (effectivePctForMagnitude >= 10) surpriseMagnitude = 'Large';
+    else if (effectivePctForMagnitude >= 5) surpriseMagnitude = 'Moderate';
+  }
 
   // Headline Hawkish/Dovish raw signal
   const isHeadlineHawkish =
-    surpriseDirection === 'IN_LINE'
+    isPreRelease || surpriseDirection === 'IN_LINE'
       ? false
       : event.higherIsHawkish
       ? surpriseDelta > 0
       : surpriseDelta < 0;
   const isHeadlineDovish =
-    surpriseDirection === 'IN_LINE'
+    isPreRelease || surpriseDirection === 'IN_LINE'
       ? false
       : event.higherIsHawkish
       ? surpriseDelta < 0
@@ -2485,32 +2607,39 @@ export function computeEventMacroAnalysis(
   // Component Forensics (Phase 6)
   let hawkishComponents = 0;
   let dovishComponents = 0;
-  let maxComponentDriver = event.components[0]?.name || 'Headline Print';
-  let maxComponentNote = event.components[0]?.interpretationNote || '';
+  let maxComponentDriver = isPreRelease
+    ? 'Awaiting scheduled release'
+    : event.components[0]?.name || 'Headline Print';
+  let maxComponentNote = isPreRelease
+    ? 'Sub-component prints remain pending until the official embargo lifts.'
+    : event.components[0]?.interpretationNote || '';
   let largestNormSurprise = -1;
 
-  event.components.forEach((comp) => {
-    const cDelta = comp.actual - comp.forecast;
-    const normSurprise = Math.abs(cDelta) / Math.max(0.1, Math.abs(comp.forecast));
-    if (normSurprise > largestNormSurprise) {
-      largestNormSurprise = normSurprise;
-      maxComponentDriver = `${comp.name} (${comp.actual}${comp.unit} vs ${comp.forecast}${comp.unit})`;
-      maxComponentNote = comp.interpretationNote;
-    }
-    if (Math.abs(cDelta) > 0.0001) {
-      const compHawk = comp.higherIsHawkish ? cDelta > 0 : cDelta < 0;
-      if (compHawk) hawkishComponents++;
-      else dovishComponents++;
-    }
-  });
+  if (!isPreRelease) {
+    event.components.forEach((comp) => {
+      const cDelta = comp.actual - comp.forecast;
+      const normSurprise = Math.abs(cDelta) / Math.max(0.1, Math.abs(comp.forecast));
+      if (normSurprise > largestNormSurprise) {
+        largestNormSurprise = normSurprise;
+        maxComponentDriver = `${comp.name} (${comp.actual}${comp.unit} vs ${comp.forecast}${comp.unit})`;
+        maxComponentNote = comp.interpretationNote;
+      }
+      if (Math.abs(cDelta) > 0.0001) {
+        const compHawk = comp.higherIsHawkish ? cDelta > 0 : cDelta < 0;
+        if (compHawk) hawkishComponents++;
+        else dovishComponents++;
+      }
+    });
+  }
 
   // Check special component traps taught in the PDF:
-  // 1) NFP Headline Beat BUT Unemployment rises + Wages miss + negative revision (Page 22)
-  // 2) ISM PMI > 50 Beat BUT Prices Paid drops below 50 (Page 20)
   let headlineVsComponentsVerdict: 'CONFIRMED' | 'CONFLICTING_DIVERGENCE' | 'REVISION_TRAP' = 'CONFIRMED';
   let underlyingSignal: 'More Hawkish' | 'More Dovish' | 'Neutral' | 'Conflicting' = 'Neutral';
 
-  if (event.code === 'NFP' && isHeadlineHawkish && dovishComponents >= 2) {
+  if (isPreRelease) {
+    headlineVsComponentsVerdict = 'CONFIRMED';
+    underlyingSignal = 'Neutral';
+  } else if (event.code === 'NFP' && isHeadlineHawkish && dovishComponents >= 2) {
     headlineVsComponentsVerdict = 'REVISION_TRAP';
     underlyingSignal = 'More Dovish';
     maxComponentDriver = 'Unemployment Rate (4.2%) + Downward Revisions (-45K) + Soft Wages (0.2%)';
@@ -2597,12 +2726,13 @@ export function computeEventMacroAnalysis(
       ? 'Yes'
       : 'No';
 
-  const fedPathChangeExplanation =
-    fedBias === 'Strongly Hawkish' || fedBias === 'Hawkish'
-      ? `Reprices Fed path higher-for-longer: near-term rate cut odds drop (${event.marketPositioning.fedCutProbBefore}% → ${event.marketPositioning.fedCutProbAfter}%), lifting 2Y Treasury yields and real rates.`
-      : fedBias === 'Strongly Dovish' || fedBias === 'Dovish'
-      ? `Validates disinflation/labor cooling: increases probability of Fed rate cuts (${event.marketPositioning.fedCutProbBefore}% → ${event.marketPositioning.fedCutProbAfter}%), pulling 2Y yields and real rates lower.`
-      : `Release is largely in-line with priced expectations; Fed remains data-dependent without forcing a major repricing.`;
+  const fedPathChangeExplanation = isPreRelease
+    ? `Awaiting scheduled release (${event.date} · ${event.releaseTime}). Use the What-If Simulator to stress-test Hawkish Beat vs. Dovish Miss reactions.`
+    : fedBias === 'Strongly Hawkish' || fedBias === 'Hawkish'
+    ? `Reprices Fed path higher-for-longer: near-term rate cut odds drop (${event.marketPositioning.fedCutProbBefore}% → ${event.marketPositioning.fedCutProbAfter}%), lifting 2Y Treasury yields and real rates.`
+    : fedBias === 'Strongly Dovish' || fedBias === 'Dovish'
+    ? `Validates disinflation/labor cooling: increases probability of Fed rate cuts (${event.marketPositioning.fedCutProbBefore}% → ${event.marketPositioning.fedCutProbAfter}%), pulling 2Y yields and real rates lower.`
+    : `Release is largely in-line with priced expectations; Fed remains data-dependent without forcing a major repricing.`;
 
   // Phase 9 & 10 — Treasury & USD Confirmation
   const us2yChangeBps = Math.round((event.crossMarket.us2y.after - event.crossMarket.us2y.before) * 100);
@@ -2800,14 +2930,18 @@ export function computeEventMacroAnalysis(
 
   const totalScore = Object.values(mergedScores).reduce((acc, v) => acc + v, 0);
 
-  let scoreInterpretation = 'Neutral / unclear (-4 to +4)';
-  if (totalScore >= 12) scoreInterpretation = 'Strong Bullish Risk / Gold & Nasdaq Environment (+12 to +20)';
-  else if (totalScore >= 5) scoreInterpretation = 'Moderate Bullish Risk / Gold & Nasdaq (+5 to +11)';
-  else if (totalScore <= -12) scoreInterpretation = 'Strong Bearish Risk / Hawkish USD Environment (-12 to -20)';
-  else if (totalScore <= -5) scoreInterpretation = 'Moderate Bearish Risk / Hawkish USD (-5 to -11)';
+  let scoreInterpretation = isPreRelease
+    ? 'Pre-Release Neutral — Awaiting Print'
+    : 'Neutral / unclear (-4 to +4)';
+  if (!isPreRelease) {
+    if (totalScore >= 12) scoreInterpretation = 'Strong Bullish Risk / Gold & Nasdaq Environment (+12 to +20)';
+    else if (totalScore >= 5) scoreInterpretation = 'Moderate Bullish Risk / Gold & Nasdaq (+5 to +11)';
+    else if (totalScore <= -12) scoreInterpretation = 'Strong Bearish Risk / Hawkish USD Environment (-12 to -20)';
+    else if (totalScore <= -5) scoreInterpretation = 'Moderate Bearish Risk / Hawkish USD (-5 to -11)';
+  }
 
   let recommendedAction: 'Long' | 'Short' | 'Wait' | 'No Trade' = 'Wait';
-  if (crossMarketConfirmation === 'Conflicting signals') {
+  if (isPreRelease || crossMarketConfirmation === 'Conflicting signals') {
     recommendedAction = 'Wait';
   } else if (totalScore >= 5) {
     recommendedAction = 'Long';
@@ -2817,7 +2951,9 @@ export function computeEventMacroAnalysis(
     recommendedAction = 'No Trade';
   }
 
-  const confidencePercent = Math.min(94, Math.max(38, 50 + Math.abs(totalScore) * 2.2));
+  const confidencePercent = isPreRelease
+    ? 40
+    : Math.min(94, Math.max(38, 50 + Math.abs(totalScore) * 2.2));
 
   // Page 32 — 14-Question Macro Event Decision Framework
   const fourteenQuestions: SnapshotAnalysisResult['fourteenQuestions'] = [
@@ -2831,21 +2967,25 @@ export function computeEventMacroAnalysis(
       step: 2,
       question: '2. What is the actual result?',
       answer:
-        event.actual !== null || overrideActual !== undefined
+        event.actual !== null || (overrideActual !== undefined && overrideActual !== null)
           ? `${effectiveActual}${event.unit} (${surpriseDirection === 'IN_LINE' ? 'In-Line' : surpriseDelta > 0 ? `+${surpriseDelta}${event.unit} Beat` : `${surpriseDelta}${event.unit} Miss`})`
-          : `Pending live release (Simulating ${effectiveActual}${event.unit}).`,
-      status: surpriseDirection === 'IN_LINE' ? 'NEUTRAL' : isHeadlineHawkish ? 'BEARISH' : 'BULLISH'
+          : `Pending scheduled release on ${event.date} (${event.releaseTime}). Baseline forecast: ${event.forecast}${event.unit}.`,
+      status: isPreRelease || surpriseDirection === 'IN_LINE' ? 'NEUTRAL' : isHeadlineHawkish ? 'BEARISH' : 'BULLISH'
     },
     {
       step: 3,
       question: '3. How does Actual compare with Forecast?',
-      answer: `Deviation: ${surpriseDelta >= 0 ? '+' : ''}${surpriseDelta}${event.unit} (${surprisePercent}% surprise) → Classified as ${surpriseMagnitude.toUpperCase()} surprise magnitude.`,
-      status: surpriseMagnitude === 'Large' || surpriseMagnitude === 'Extreme' ? 'WARNING' : 'NEUTRAL'
+      answer: isPreRelease
+        ? `Awaiting official release against ${event.forecast}${event.unit} consensus (Previous: ${event.previous}${event.unit}).`
+        : `Deviation: ${surpriseDelta >= 0 ? '+' : ''}${surpriseDelta}${event.unit} (${surprisePercent}% surprise) → Classified as ${surpriseMagnitude.toUpperCase()} surprise magnitude.`,
+      status: !isPreRelease && (surpriseMagnitude === 'Large' || surpriseMagnitude === 'Extreme') ? 'WARNING' : 'NEUTRAL'
     },
     {
       step: 4,
       question: '4. How does Actual compare with Previous?',
-      answer: `Previous was ${event.previous}${event.unit}${event.revisedPrevious ? ` (Revised to ${event.revisedPrevious}${event.unit})` : ''}. Actual (${effectiveActual}${event.unit}) is ${effectiveActual > event.previous ? 'higher' : effectiveActual < event.previous ? 'lower' : 'unchanged'} vs prior month.`,
+      answer: isPreRelease
+        ? `Previous official print was ${event.previous}${event.unit}${event.revisedPrevious ? ` (Revised to ${event.revisedPrevious}${event.unit})` : ''}; consensus forecasts ${event.forecast}${event.unit}.`
+        : `Previous was ${event.previous}${event.unit}${event.revisedPrevious ? ` (Revised to ${event.revisedPrevious}${event.unit})` : ''}. Actual (${effectiveActual}${event.unit}) is ${effectiveActual > event.previous ? 'higher' : effectiveActual < event.previous ? 'lower' : 'unchanged'} vs prior month.`,
       status: 'NEUTRAL'
     },
     {

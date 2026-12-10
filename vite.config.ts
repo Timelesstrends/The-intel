@@ -4,7 +4,30 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const VALID_JS_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function sanitizeProcessViteEnv() {
+  for (const key of Object.keys(process.env)) {
+    if (!key.startsWith('VITE_') || VALID_JS_IDENTIFIER.test(key)) continue;
+    const rawValue = process.env[key];
+    const sanitizedKey = key
+      .trim()
+      .replace(/[^A-Za-z0-9_$]+$/g, '')
+      .replace(/[^A-Za-z0-9_$]/g, '_');
+    if (
+      sanitizedKey &&
+      VALID_JS_IDENTIFIER.test(sanitizedKey) &&
+      !(sanitizedKey in process.env) &&
+      rawValue !== undefined
+    ) {
+      process.env[sanitizedKey] = rawValue;
+    }
+    delete process.env[key];
+  }
+}
+
 export default defineConfig(() => {
+  sanitizeProcessViteEnv();
   return {
     plugins: [
       react(),

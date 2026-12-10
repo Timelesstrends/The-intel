@@ -163,7 +163,7 @@ describe('The Intel Journal Lifecycle, Backup & Risk Flows', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe(getApiUrl('/api/macro-terminal-feed'));
     expect(String(fetchMock.mock.calls[1][0])).toMatch(
-      /^https:\/\/ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325\.europe-west2\.run\.app\/api\/macro-terminal-feed$/
+      /^https:\/\/the-intel-chi\.vercel\.app\/api\/macro-terminal-feed$/
     );
     const body = await res.json();
     expect(body.calendarCount).toBe(534);
@@ -191,10 +191,42 @@ describe('The Intel Journal Lifecycle, Backup & Risk Flows', () => {
     expect(res.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[1][0])).toMatch(
-      /^https:\/\/ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325\.europe-west2\.run\.app\/api\/gemini\/macro-intel$/
+      /^https:\/\/the-intel-chi\.vercel\.app\/api\/gemini\/macro-intel$/
     );
     const body = await res.json();
     expect(body.intel).toBe('Live Gemini analysis');
+  });
+
+  it('does not fall back cross-origin when running on AI Studio preview (.run.app) and retries same-origin cleanly', async () => {
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'https:',
+        hostname: 'ais-dev-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app',
+        origin: 'https://ais-dev-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app',
+      },
+    });
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, intel: 'Recovered same-origin', isFallback: false }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await apiFetch('/api/gemini/macro-intel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'daily_macro_dispatch', payload: {} }),
+    });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/gemini/macro-intel');
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/gemini/macro-intel');
   });
 
   it('propagates real backend AI errors cleanly in requestMacroAiIntel instead of returning static fallback templates', async () => {
@@ -221,8 +253,23 @@ describe('The Intel Journal Lifecycle, Backup & Risk Flows', () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
 
     expect(getApiUrl('/api/behavioral-diagnostics')).toBe(
-      'https://ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app/api/behavioral-diagnostics'
+      'https://the-intel-chi.vercel.app/api/behavioral-diagnostics'
     );
+  });
+
+  it('ignores accidental AI Studio proxy VITE_API_BASE_URL when hosted on Vercel and uses same-origin /api routes', () => {
+    vi.stubEnv('VITE_API_BASE_URL', '"https://ais-pre-biq3s4l6d6hunjpyx6ligd-944867014325.europe-west2.run.app"');
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'https:',
+        hostname: 'the-intel-chi.vercel.app',
+        origin: 'https://the-intel-chi.vercel.app',
+      },
+    });
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
+
+    expect(getApiUrl('/api/macro-terminal-feed')).toBe('/api/macro-terminal-feed');
+    vi.unstubAllEnvs();
   });
 
   it('does not redirect private/POST requests to public telemetry fallback', async () => {
@@ -235,4 +282,65 @@ describe('The Intel Journal Lifecycle, Backup & Risk Flows', () => {
     expect(res.status).toBe(404);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('sanitizes future macro events so they never inherit prior month actuals or stale month labels', async () => {
+    const { INITIAL_MACRO_EVENTS, sanitizeMacroEventRecord } = await import('../data/macroProtocolData');
+    const nfpUpcoming = INITIAL_MACRO_EVENTS.find((e) => e.id === 'evt_nfp_upcoming')!;
+    const corruptedFuture = {
+      ...nfpUpcoming,
+      date: '2026-12-04',
+      period: 'Dec',
+      status: 'RELEASED' as const,
+      actual: 165,
+      title: 'U.S. Non-Farm Payrolls (NFP) & Employment Situation Report (Oct Scheduled)',
+      shortName: 'Non-Farm Payrolls (Oct Scheduled)',
+    };
+
+    const sanitized = sanitizeMacroEventRecord(corruptedFuture, '2026-11-27');
+    expect(sanitized.status).toBe('UPCOMING');
+    expect(sanitized.actual).toBeNull();
+    expect(sanitized.title).toContain('(Dec Scheduled)');
+    expect(sanitized.shortName).toContain('(Dec Scheduled)');
+  });
+
+  it('computes neutral pre-release state for UPCOMING events with null actual, while honoring What-If overrides', async () => {
+    const { INITIAL_MACRO_EVENTS, computeEventMacroAnalysis } = await import('../data/macroProtocolData');
+    const nfpUpcoming = {
+      ...INITIAL_MACRO_EVENTS.find((e) => e.id === 'evt_nfp_upcoming')!,
+      date: '2026-12-04',
+      status: 'UPCOMING' as const,
+      actual: null,
+    };
+
+    const preAnalysis = computeEventMacroAnalysis(nfpUpcoming, null);
+    expect(preAnalysis.surpriseDelta).toBe(0);
+    expect(preAnalysis.underlyingSignal).toBe('Neutral');
+    expect(preAnalysis.recommendedAction).toBe('Wait');
+    expect(preAnalysis.fourteenQuestions[1].answer).toMatch(/Pending scheduled release/i);
+
+    const simAnalysis = computeEventMacroAnalysis(nfpUpcoming, nfpUpcoming.forecast + 60);
+    expect(simAnalysis.surpriseDelta).toBe(60);
+    expect(simAnalysis.underlyingSignal).toBe('More Hawkish');
+  });
+
+  it('applies BLS records strictly to released baseline events and never overwrites future or _upcoming events', async () => {
+    const { INITIAL_MACRO_EVENTS, applyBlsRecordsToEvents, sanitizeMacroEventRecord } = await import('../data/macroProtocolData');
+    const sanitizedInitial = INITIAL_MACRO_EVENTS.map((e) => sanitizeMacroEventRecord(e, '2026-11-27'));
+    const updated = applyBlsRecordsToEvents(
+      sanitizedInitial,
+      [
+        { mappedCoreId: 'nfp', valueNum: 185, period: 'Nov 2026' },
+        { mappedCoreId: 'cpi_headline', valueNum: 0.4, period: 'Nov 2026' },
+      ],
+      '2026-11-27'
+    );
+
+    const releasedNfp = updated.find((e) => e.id === 'evt_nfp')!;
+    const upcomingNfp = updated.find((e) => e.id === 'evt_nfp_upcoming')!;
+    expect(releasedNfp.actual).toBe(185);
+    expect(releasedNfp.status).toBe('RELEASED');
+    expect(upcomingNfp.status).toBe('UPCOMING');
+    expect(upcomingNfp.actual).toBeNull();
+  });
 });
+

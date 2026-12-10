@@ -28,8 +28,6 @@ import {
   CONFLICTING_SIGNAL_SCENARIOS,
   MacroRegimeId
 } from '../../data/macroProtocolData';
-import { KronosRiskAuditor } from '../KronosRiskAuditorModal';
-import { getAssetBasePrice } from '../../lib/kronosService';
 import { CollapsiblePanel } from '../CollapsiblePanel';
 import {
   getSharedMacroState,
@@ -106,7 +104,6 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
     priceAccepting: true
   });
   const [customInvalidationLevel, setCustomInvalidationLevel] = useState<string>('');
-  const [isKronosAuditorOpen, setIsKronosAuditorOpen] = useState<boolean>(false);
   const [postReviewChecks, setPostReviewChecks] = useState<Record<string, boolean>>(
     () => loadLocalMacroState().postReviewChecks
   );
@@ -493,7 +490,7 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                 <span className="text-slate-400 font-medium">Technical Invalidation: </span>
                 <span className="text-slate-200">{analysis.invalidationCriteria.technical}</span>
               </div>
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+              <div className="pt-1">
                 <input
                   type="text"
                   placeholder="Optional custom hard stop price level (e.g. 2652.00)..."
@@ -501,15 +498,6 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
                   onChange={(e) => setCustomInvalidationLevel(e.target.value)}
                   className="w-full bg-black/40 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-[#7C4DFF]"
                 />
-                <button
-                  type="button"
-                  onClick={() => setIsKronosAuditorOpen(true)}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-950/70 hover:bg-indigo-900 border border-indigo-700/60 text-indigo-300 text-[11px] font-mono font-bold whitespace-nowrap flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer"
-                  title="Run Kronos Monte Carlo noise cone audit on this hard stop level"
-                >
-                  <Shield className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Audit SL Noise</span>
-                </button>
               </div>
             </div>
           </div>
@@ -1284,37 +1272,6 @@ export const MacroProtocolWorkbench: React.FC<MacroProtocolWorkbenchProps> = ({
           </div>
         ))}
       </div>
-
-      {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
-      {isKronosAuditorOpen && (() => {
-        const entry = getAssetBasePrice(selectedAssetTarget);
-        const unified = getUnifiedTargetVerdict(selectedAssetTarget);
-        const dir: 'Buy' | 'Sell' = unified.direction === 'Buy' ? 'Buy' : 'Sell';
-        const parsedSl = parseFloat(customInvalidationLevel);
-        const digits = selectedAssetTarget === 'EURUSD' || selectedAssetTarget === 'GBPUSD' ? 4 : 2;
-        const sl = !isNaN(parsedSl) && parsedSl > 0
-          ? parsedSl
-          : dir === 'Sell'
-          ? Number((entry * 1.005).toFixed(digits))
-          : Number((entry * 0.995).toFixed(digits));
-        const tp = dir === 'Sell' ? Number((entry * 0.985).toFixed(digits)) : Number((entry * 1.015).toFixed(digits));
-        return (
-          <KronosRiskAuditor
-            asset={selectedAssetTarget}
-            direction={dir}
-            entryPrice={entry}
-            stopLoss={sl}
-            takeProfit={tp}
-            timeframe="15m"
-            macroBias={unified.macroBias}
-            onApplySafeStop={(safeSl) => {
-              setCustomInvalidationLevel(String(safeSl));
-              setIsKronosAuditorOpen(false);
-            }}
-            onClose={() => setIsKronosAuditorOpen(false)}
-          />
-        );
-      })()}
     </div>
   );
 };

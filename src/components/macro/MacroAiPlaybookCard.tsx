@@ -275,25 +275,24 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
     <div className="bg-[#0B0F19] border border-white/10 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 font-sans transition-all">
       {/* Top Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-        <div className="flex items-start sm:items-center gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7C4DFF] via-purple-600 to-indigo-500 flex items-center justify-center shadow-md shadow-[#7C4DFF]/20 shrink-0">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-[#7C4DFF]/15 text-[#D8B4FE] font-bold border border-[#7C4DFF]/30">
-                Institutional AI Playbook
-              </span>
-              <span className="text-xs text-slate-400 font-medium">Gemini 4 Hydrogen Engine</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+              <span className="uppercase text-[#D8B4FE] font-bold">Institutional AI Playbook</span>
+              <span className="text-white/25">·</span>
+              <span className="text-slate-400">Gemini 4 Hydrogen Engine</span>
             </div>
-            <h3 className="text-sm sm:text-base font-bold text-white tracking-tight mt-0.5">
+            <h3 className="text-sm sm:text-base font-bold text-white tracking-tight mt-0.5 break-words">
               Tactical Cross-Asset Matrix: {event.shortName || event.title}
             </h3>
           </div>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-1.5 self-end sm:self-center">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
           {playbookIntel ? (
             <>
               {/* View Mode Toggle: Card vs Editorial */}
@@ -309,7 +308,7 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
                   }`}
                 >
                   <Layers className="w-3 h-3" />
-                  <span className="hidden md:inline">Cards</span>
+                  <span>Cards</span>
                 </button>
                 <button
                   type="button"
@@ -322,7 +321,7 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
                   }`}
                 >
                   <FileText className="w-3 h-3" />
-                  <span className="hidden md:inline">Editorial</span>
+                  <span>Editorial</span>
                 </button>
               </div>
 
@@ -359,7 +358,7 @@ export const MacroAiPlaybookCard: React.FC<MacroAiPlaybookCardProps> = ({
               type="button"
               onClick={fetchPlaybook}
               disabled={isLoading}
-              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#7C4DFF] to-indigo-600 hover:opacity-90 text-white text-xs font-bold transition shadow-md shadow-[#7C4DFF]/20 cursor-pointer flex items-center gap-2 active:scale-95 disabled:opacity-50"
+              className="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#7C4DFF] to-indigo-600 hover:opacity-90 text-white text-xs font-bold transition shadow-md shadow-[#7C4DFF]/20 cursor-pointer flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
             >
               <Sparkles className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>{isLoading ? 'Synthesizing Tactical Playbook...' : 'Generate AI Playbook'}</span>

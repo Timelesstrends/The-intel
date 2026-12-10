@@ -39,7 +39,10 @@ import {
   MacroNewsEvent,
   MacroScoreBreakdown,
   computeEventMacroAnalysis,
-  MacroRegimeId
+  MacroRegimeId,
+  sanitizeMacroEventRecord,
+  applyBlsRecordsToEvents,
+  formatScheduledTitleWithDate
 } from '../data/macroProtocolData';
 import { MacroProtocolWorkbench } from './macro/MacroProtocolWorkbench';
 import { apiFetch } from '../lib/api';
@@ -47,8 +50,6 @@ import { getInitialSynthesizedLiveFeed } from '../lib/fallbacks';
 import { TradeIdeaGlanceCard } from './TradeIdeaGlanceCard';
 import { SessionCheatSheetModal } from './SessionCheatSheetModal';
 import { DisplayPreferences } from './DisplaySettingsModal';
-import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
-import { KronosConfigPanel } from './KronosConfigPanel';
 import { MacroAiDispatchModal } from './MacroAiDispatchModal';
 import { MacroAiPlaybookCard } from './macro/MacroAiPlaybookCard';
 import { MacroAiRegimeSynthesisCard } from './macro/MacroAiRegimeSynthesisCard';
@@ -195,6 +196,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
 }) => {
   const [showFullTickerLocal, setShowFullTickerLocal] = useState<boolean>(false);
   const [events, setEvents] = useState<MacroNewsEvent[]>(() => {
+    const todayStr = getTodayDateStr();
     try {
       localStorage.removeItem('psychetrade_macro_events_v2');
       localStorage.removeItem('psychetrade_macro_events_v4_live');
@@ -204,13 +206,13 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         if (Array.isArray(parsed) && parsed.length >= 10) {
           const existingIds = new Set(parsed.map((e: any) => e.id));
           const missing = INITIAL_MACRO_EVENTS.filter((e) => !existingIds.has(e.id));
-          return [...parsed, ...missing];
+          return [...parsed, ...missing].map((e) => sanitizeMacroEventRecord(e, todayStr));
         }
       }
     } catch {
       // ignore storage errors
     }
-    return INITIAL_MACRO_EVENTS;
+    return INITIAL_MACRO_EVENTS.map((e) => sanitizeMacroEventRecord(e, todayStr));
   });
   const [selectedEventId, setSelectedEventId] = useState<string>(INITIAL_MACRO_EVENTS[0].id);
   const [calendarViewMode, setCalendarViewMode] = useState<'CORE_19_PHASE' | 'FULL_LIVE_FEED'>(() => {
@@ -335,9 +337,17 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
   };
 
   const handleApplyBlsIndicator = (mappedCoreId: string, value: number, rawText: string) => {
-    setEvents((prev) =>
-      prev.map((ev) => {
-        if (ev.id === mappedCoreId || ev.id.includes(mappedCoreId)) {
+    const todayStr = getTodayDateStr();
+    setEvents((prev) => {
+      const updated = applyBlsRecordsToEvents(prev, [{ mappedCoreId, valueNum: value }], todayStr);
+      return updated.map((ev) => {
+        const evDate = (ev.date || '').slice(0, 10);
+        if (
+          ev.id === mappedCoreId &&
+          !ev.id.endsWith('_upcoming') &&
+          ev.status !== 'UPCOMING' &&
+          (!evDate || evDate <= todayStr)
+        ) {
           return {
             ...ev,
             actual: value,
@@ -345,28 +355,19 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           };
         }
         return ev;
-      })
-    );
+      });
+    });
     setWebSyncNotice(`Applied official BLS RSS print for ${mappedCoreId}: ${rawText}`);
     setTimeout(() => setWebSyncNotice(''), 4500);
   };
 
-  const handleApplyAllBlsIndicators = (records: BlsIndicatorRecord[]) => {
-    setEvents((prev) =>
-      prev.map((ev) => {
-        const match = records.find((r) => r.mappedCoreId && (ev.id === r.mappedCoreId || ev.id.includes(r.mappedCoreId)));
-        if (match && match.valueNum !== null) {
-          return {
-            ...ev,
-            actual: match.valueNum,
-            status: 'RELEASED'
-          };
-        }
-        return ev;
-      })
-    );
-    setWebSyncNotice('Successfully synced all official BLS indicators to terminal models!');
-    setTimeout(() => setWebSyncNotice(''), 4500);
+  const handleApplyAllBlsIndicators = (records: BlsIndicatorRecord[], silent = false) => {
+    const todayStr = getTodayDateStr();
+    setEvents((prev) => applyBlsRecordsToEvents(prev, records, todayStr));
+    if (!silent) {
+      setWebSyncNotice('Successfully synced released BLS indicators to terminal models!');
+      setTimeout(() => setWebSyncNotice(''), 4500);
+    }
   };
 
   // What-If Live Release Simulator override & cloud-persisted custom score matrix
@@ -518,7 +519,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     [selectedEvent, simulatedActual, customScores]
   );
 
-  // Broadcast live macro telemetry + active event biases across all workspaces (Charts, Kronos, Guard & Journal)
+  // Broadcast live macro telemetry + active event biases across all workspaces (Charts, Guard & Journal)
   useEffect(() => {
     const btcChangePct = getLiveMarketQuote('BTCUSD').changePct;
     publishSharedMacroState({
@@ -635,6 +636,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
 
           const hydrationMap = data.coreHydrationMap || {};
           const fedCutProb = data.fedWatch?.prob25bpCut;
+          const todayStr = getTodayDateStr();
 
           setEvents((prevEvents) =>
             prevEvents.map((ev) => {
@@ -654,22 +656,30 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
               };
 
               if (!liveMatch) {
-                return { ...ev, crossMarket: syncedCrossMarket };
+                return sanitizeMacroEventRecord({ ...ev, crossMarket: syncedCrossMarket }, todayStr);
               }
 
+              const nextDate = liveMatch.releaseDate || ev.date;
+              const isFutureRelease = Boolean(nextDate && nextDate.slice(0, 10) > todayStr);
+              const isMatchUpcoming = liveMatch.status === 'UPCOMING' || isFutureRelease || ev.id.endsWith('_upcoming');
+
               const updatedActual =
-                liveMatch.actualNum !== null ? liveMatch.actualNum : ev.actual;
+                liveMatch.actualNum !== null && !isFutureRelease
+                  ? liveMatch.actualNum
+                  : isMatchUpcoming
+                  ? null
+                  : ev.actual;
               const updatedForecast =
                 liveMatch.forecastNum !== null ? liveMatch.forecastNum : ev.forecast;
               const updatedPrevious =
                 liveMatch.previousNum !== null ? liveMatch.previousNum : ev.previous;
               const updatedStatus: 'RELEASED' | 'UPCOMING' =
-                liveMatch.actualNum !== null ? 'RELEASED' : liveMatch.status;
+                updatedActual !== null && !isFutureRelease ? 'RELEASED' : 'UPCOMING';
               const updatedPeriod = liveMatch.period || ev.period;
 
-              // Hydrate sub-components when live companion data is available
+              // Hydrate sub-components when live companion data is available, otherwise reset stale actuals on upcoming events
               let nextComponents = ev.components;
-              if (Array.isArray(liveMatch.companionComponents) && liveMatch.companionComponents.length > 0) {
+              if (Array.isArray(liveMatch.companionComponents) && liveMatch.companionComponents.length > 0 && !isMatchUpcoming) {
                 const existingIds = new Set(ev.components.map((c) => c.id));
                 const mergedExisting = ev.components.map((comp) => {
                   const compNameLower = comp.name.toLowerCase();
@@ -689,6 +699,12 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 });
                 const novelComps = liveMatch.companionComponents.filter((lc: any) => !existingIds.has(lc.id));
                 nextComponents = [...mergedExisting, ...novelComps.slice(0, 3)];
+              } else if (isMatchUpcoming && ev.components.length > 0) {
+                nextComponents = ev.components.map((comp, idx) =>
+                  idx === 0
+                    ? { ...comp, actual: updatedForecast, forecast: updatedForecast, previous: updatedPrevious }
+                    : { ...comp, actual: comp.forecast }
+                );
               } else if (updatedActual !== null && ev.components.length > 0) {
                 nextComponents = ev.components.map((comp, idx) =>
                   idx === 0 ? { ...comp, actual: updatedActual, forecast: updatedForecast, previous: updatedPrevious } : comp
@@ -716,29 +732,34 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 }
               }
 
-              return {
-                ...ev,
-                date: liveMatch.releaseDate || ev.date,
-                releaseTime: liveMatch.releaseTime || ev.releaseTime,
-                period: updatedPeriod,
-                sourceAgency: liveMatch.sourceAgency || ev.sourceAgency,
-                status: updatedStatus,
-                actual: updatedActual,
-                forecast: updatedForecast,
-                previous: updatedPrevious,
-                whisperNumber:
-                  liveMatch.forecastNum !== null
-                    ? Number((liveMatch.forecastNum + (ev.whisperNumber - ev.forecast)).toFixed(2))
-                    : ev.whisperNumber,
-                threeMonthTrend: nextTrend,
-                historicalPrints: nextHistoricalPrints,
-                components: nextComponents,
-                marketPositioning:
-                  typeof fedCutProb === 'number'
-                    ? { ...ev.marketPositioning, fedCutProbAfter: fedCutProb }
-                    : ev.marketPositioning,
-                crossMarket: syncedCrossMarket
-              };
+              return sanitizeMacroEventRecord(
+                {
+                  ...ev,
+                  title: formatScheduledTitleWithDate(ev.title, nextDate, updatedPeriod),
+                  shortName: formatScheduledTitleWithDate(ev.shortName, nextDate, updatedPeriod),
+                  date: nextDate,
+                  releaseTime: liveMatch.releaseTime || ev.releaseTime,
+                  period: updatedPeriod,
+                  sourceAgency: liveMatch.sourceAgency || ev.sourceAgency,
+                  status: updatedStatus,
+                  actual: updatedActual,
+                  forecast: updatedForecast,
+                  previous: updatedPrevious,
+                  whisperNumber:
+                    liveMatch.forecastNum !== null
+                      ? Number((liveMatch.forecastNum + (ev.whisperNumber - ev.forecast)).toFixed(2))
+                      : ev.whisperNumber,
+                  threeMonthTrend: nextTrend,
+                  historicalPrints: nextHistoricalPrints,
+                  components: nextComponents,
+                  marketPositioning:
+                    typeof fedCutProb === 'number'
+                      ? { ...ev.marketPositioning, fedCutProbAfter: fedCutProb }
+                      : ev.marketPositioning,
+                  crossMarket: syncedCrossMarket
+                },
+                todayStr
+              );
             })
           );
         } else if (force || liveWeeklyFeed.length === 0) {
@@ -754,20 +775,25 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
     }
   };
 
-  // Dynamically open ANY event from the Full Live USD Economic Calendar in the 19-Phase Snapshot Analyzer
+  // Dynamically open ANY event from the Full Live Economic Calendar matching its exact date & release status
   const handleSelectLiveFeedItem = (item: (typeof liveWeeklyFeed)[number]) => {
-    if (item.matchedCoreId && events.some((e) => e.id === item.matchedCoreId)) {
-      setSelectedEventId(item.matchedCoreId);
+    const todayStr = getTodayDateStr();
+    const itemDate = (item.releaseDate || (item.dateIso ? item.dateIso.slice(0, 10) : '')).slice(0, 10);
+    const matchedCore = item.matchedCoreId
+      ? events.find((e) => e.id === item.matchedCoreId)
+      : undefined;
+
+    // Only reuse core event directly if both the date and release status match this specific calendar item
+    if (
+      matchedCore &&
+      (matchedCore.date || '').slice(0, 10) === itemDate &&
+      matchedCore.status === item.status
+    ) {
+      setSelectedEventId(matchedCore.id);
       return;
     }
 
-    // Check if we already synthesized this live event
     const customId = `custom_${item.id}`;
-    if (events.some((e) => e.id === customId)) {
-      setSelectedEventId(customId);
-      return;
-    }
-
     const forecastVal =
       item.forecastNum !== null
         ? item.forecastNum
@@ -777,89 +803,126 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
         ? item.actualNum
         : 0;
     const prevVal = item.previousNum !== null ? item.previousNum : forecastVal;
-    const unitVal = item.unit || '';
+    const unitVal = item.unit || matchedCore?.unit || '';
     const tLower = item.title.toLowerCase();
-    const higherIsHawkish = !tLower.includes('unemployment') && !tLower.includes('claims');
+    const higherIsHawkish =
+      matchedCore?.higherIsHawkish ??
+      (!tLower.includes('unemployment') && !tLower.includes('claims'));
+    const isFutureOrUpcoming = item.status === 'UPCOMING' || (itemDate && itemDate > todayStr);
+    const resolvedActual = isFutureOrUpcoming && item.actualNum === null ? null : item.actualNum;
+    const resolvedStatus: 'RELEASED' | 'UPCOMING' =
+      resolvedActual !== null && !isFutureOrUpcoming ? 'RELEASED' : 'UPCOMING';
 
-    const synthesized: MacroNewsEvent = {
-      id: customId,
-      code: 'CUSTOM',
-      title: `${item.title}${item.period ? ` (${item.period})` : ''} — ${item.currency || 'USD'} Release`,
-      shortName: `${item.title}${item.period ? ` (${item.period})` : ''}`,
-      date: item.releaseDate,
-      releaseTime: item.releaseTime,
-      country: (item.currency as MacroNewsEvent['country']) || 'USD',
-      importance: item.impact === 'CRITICAL' ? 'Critical' : 'High',
-      category: tLower.includes('price') || tLower.includes('inflation') || tLower.includes('cpi') || tLower.includes('ppi') || tLower.includes('pce')
-        ? 'Inflation'
-        : tLower.includes('job') || tLower.includes('payroll') || tLower.includes('employment') || tLower.includes('claims')
-        ? 'Employment'
-        : tLower.includes('fed') || tLower.includes('fomc') || tLower.includes('rate')
-        ? 'Monetary Policy'
-        : tLower.includes('gdp')
-        ? 'Economic Growth'
-        : tLower.includes('ism') || tLower.includes('manufacturing') || tLower.includes('factory') || tLower.includes('industrial')
-        ? 'Manufacturing'
-        : 'Consumer Activity',
-      status: item.status,
-      actual: item.actualNum,
-      forecast: forecastVal,
-      whisperNumber: forecastVal,
-      previous: prevVal,
-      unit: unitVal,
-      period: item.period,
-      sourceAgency: item.sourceAgency || 'U.S. Statistical Agency',
-      isLiveSynced: true,
-      higherIsHawkish,
-      threeMonthTrend: 'STABLE',
-      historicalPrints: [
-        { label: 'Prior', actual: prevVal, forecast: prevVal },
-        { label: item.period || 'Current', actual: item.actualNum ?? forecastVal, forecast: forecastVal }
-      ],
-      marketPositioning: {
-        skewDescription: `Live U.S. release from ${item.sourceAgency || 'official calendar'}: ${item.title} (${item.releaseDate} at ${item.releaseTime}).`,
-        crowdedSide: 'BALANCED',
-        convictionPercent: 60,
-        fedCutProbBefore: liveTelemetry.fedWatch.prob25bpCut,
-        fedCutProbAfter: liveTelemetry.fedWatch.prob25bpCut
+    const cleanComponents: MacroNewsEvent['components'] =
+      item.companionComponents && item.companionComponents.length > 0
+        ? item.companionComponents.map((comp) =>
+            resolvedStatus === 'UPCOMING' ? { ...comp, actual: comp.forecast } : comp
+          )
+        : matchedCore && matchedCore.components.length > 0
+        ? matchedCore.components.map((comp, idx) =>
+            idx === 0
+              ? {
+                  ...comp,
+                  actual: resolvedActual ?? forecastVal,
+                  forecast: forecastVal,
+                  previous: prevVal,
+                  unit: unitVal || comp.unit
+                }
+              : {
+                  ...comp,
+                  actual: resolvedStatus === 'UPCOMING' ? comp.forecast : comp.actual
+                }
+          )
+        : [
+            {
+              id: `${customId}_headline`,
+              name: `${item.title} Headline Print`,
+              actual: resolvedActual ?? forecastVal,
+              forecast: forecastVal,
+              previous: prevVal,
+              unit: unitVal,
+              weight: 'CRITICAL',
+              higherIsHawkish,
+              interpretationNote: `Official ${item.sourceAgency || 'G10'} release tracked from live calendar feed (${itemDate}).`
+            }
+          ];
+
+    const periodLabel = item.period ? ` (${item.period})` : '';
+    const synthesized: MacroNewsEvent = sanitizeMacroEventRecord(
+      {
+        id: customId,
+        code: matchedCore?.code || 'CUSTOM',
+        title: `${item.title}${periodLabel} — ${item.currency || 'USD'} Release`,
+        shortName: `${item.title}${periodLabel}`,
+        date: itemDate || item.releaseDate,
+        releaseTime: item.releaseTime,
+        country: (item.currency as MacroNewsEvent['country']) || matchedCore?.country || 'USD',
+        importance: item.impact === 'CRITICAL' ? 'Critical' : 'High',
+        category:
+          matchedCore?.category ||
+          (tLower.includes('price') || tLower.includes('inflation') || tLower.includes('cpi') || tLower.includes('ppi') || tLower.includes('pce')
+            ? 'Inflation'
+            : tLower.includes('job') || tLower.includes('payroll') || tLower.includes('employment') || tLower.includes('claims')
+            ? 'Employment'
+            : tLower.includes('fed') || tLower.includes('fomc') || tLower.includes('rate')
+            ? 'Monetary Policy'
+            : tLower.includes('gdp')
+            ? 'Economic Growth'
+            : tLower.includes('ism') || tLower.includes('manufacturing') || tLower.includes('factory') || tLower.includes('industrial')
+            ? 'Manufacturing'
+            : 'Consumer Activity'),
+        status: resolvedStatus,
+        actual: resolvedActual,
+        forecast: forecastVal,
+        whisperNumber: forecastVal,
+        previous: prevVal,
+        unit: unitVal,
+        period: item.period,
+        sourceAgency: item.sourceAgency || matchedCore?.sourceAgency || 'U.S. Statistical Agency',
+        isLiveSynced: true,
+        higherIsHawkish,
+        threeMonthTrend: matchedCore?.threeMonthTrend || 'STABLE',
+        historicalPrints: [
+          { label: 'Prior', actual: prevVal, forecast: prevVal },
+          ...(resolvedActual !== null
+            ? [{ label: item.period || itemDate || 'Current', actual: resolvedActual, forecast: forecastVal }]
+            : [])
+        ],
+        marketPositioning: {
+          skewDescription: `Live ${item.currency || 'USD'} release from ${item.sourceAgency || 'official calendar'}: ${item.title} (${itemDate} at ${item.releaseTime}).`,
+          crowdedSide: 'BALANCED',
+          convictionPercent: 55,
+          fedCutProbBefore: liveTelemetry.fedWatch.prob25bpCut,
+          fedCutProbAfter: liveTelemetry.fedWatch.prob25bpCut
+        },
+        components: cleanComponents,
+        crossMarket: {
+          us2y: { before: liveTelemetry.us2y.before, after: liveTelemetry.us2y.after },
+          us10y: { before: liveTelemetry.us10y.before, after: liveTelemetry.us10y.after },
+          realYield10y: { before: liveTelemetry.realYield10y.before, after: liveTelemetry.realYield10y.after },
+          dxy: { before: liveTelemetry.dxy.before, after: liveTelemetry.dxy.after },
+          gold: { before: liveTelemetry.gold.before, after: liveTelemetry.gold.after },
+          nasdaq: { before: liveTelemetry.nasdaq.before, after: liveTelemetry.nasdaq.after },
+          us30: { before: liveTelemetry.us30.before, after: liveTelemetry.us30.after }
+        }
       },
-      components:
-        item.companionComponents && item.companionComponents.length > 0
-          ? item.companionComponents
-          : [
-              {
-                id: `${customId}_headline`,
-                name: `${item.title} Headline Print`,
-                actual: item.actualNum ?? forecastVal,
-                forecast: forecastVal,
-                previous: prevVal,
-                unit: unitVal,
-                weight: 'CRITICAL',
-                higherIsHawkish,
-                interpretationNote: `Official ${item.sourceAgency || 'U.S.'} release tracked automatically from live calendar feed.`
-              }
-            ],
-      crossMarket: {
-        us2y: { before: liveTelemetry.us2y.before, after: liveTelemetry.us2y.after },
-        us10y: { before: liveTelemetry.us10y.before, after: liveTelemetry.us10y.after },
-        realYield10y: { before: liveTelemetry.realYield10y.before, after: liveTelemetry.realYield10y.after },
-        dxy: { before: liveTelemetry.dxy.before, after: liveTelemetry.dxy.after },
-        gold: { before: liveTelemetry.gold.before, after: liveTelemetry.gold.after },
-        nasdaq: { before: liveTelemetry.nasdaq.before, after: liveTelemetry.nasdaq.after },
-        us30: { before: liveTelemetry.us30.before, after: liveTelemetry.us30.after }
-      }
-    };
+      todayStr
+    );
 
-    setEvents((prev) => [synthesized, ...prev]);
+    setEvents((prev) => {
+      const exists = prev.some((e) => e.id === customId);
+      return exists ? prev.map((e) => (e.id === customId ? synthesized : e)) : [synthesized, ...prev];
+    });
     setSelectedEventId(customId);
   };
 
   // Reset calendar to clean official baseline & re-fetch live feed
   const handleResetToOfficialFeed = () => {
+    const todayStr = getTodayDateStr();
     localStorage.removeItem('psychetrade_macro_events_v4_live');
     localStorage.removeItem('psychetrade_macro_events_v5_live');
     localStorage.removeItem('psychetrade_live_weekly_feed_v1');
-    setEvents(INITIAL_MACRO_EVENTS);
+    setEvents(INITIAL_MACRO_EVENTS.map((e) => sanitizeMacroEventRecord(e, todayStr)));
     setSelectedEventId(INITIAL_MACRO_EVENTS[0].id);
     setSimulatedActual(null);
     fetchMacroTelemetry(true);
@@ -1143,20 +1206,22 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           {/* Next Critical Catalyst Countdown + Pre-Event Guard Bar */}
           {nextCatalystCountdown && (
             <div className="bg-[#0E131F] border border-white/10 rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Clock className={`w-3.5 h-3.5 shrink-0 ${nextCatalystCountdown.isWithinLockWindow ? 'text-red-400' : 'text-amber-400'}`} />
-                <span className="text-slate-400">Next Release:</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedEventId(nextCatalystCountdown.event.id);
-                    setIsEventModalOpen(true);
-                  }}
-                  className="font-semibold text-white hover:text-[#B388FF] transition cursor-pointer"
-                >
-                  {nextCatalystCountdown.event.country} · {nextCatalystCountdown.event.shortName}
-                </button>
-                <span className={`font-mono font-bold tabular-nums px-2 py-0.5 rounded border ${
+              <div className="flex items-center justify-between sm:justify-start gap-2 text-xs min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Clock className={`w-3.5 h-3.5 shrink-0 ${nextCatalystCountdown.isWithinLockWindow ? 'text-red-400' : 'text-amber-400'}`} />
+                  <span className="text-slate-400 shrink-0">Next:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedEventId(nextCatalystCountdown.event.id);
+                      setIsEventModalOpen(true);
+                    }}
+                    className="font-semibold text-white hover:text-[#B388FF] transition cursor-pointer truncate"
+                  >
+                    {nextCatalystCountdown.event.country} · {nextCatalystCountdown.event.shortName}
+                  </button>
+                </div>
+                <span className={`font-mono font-bold tabular-nums px-2 py-0.5 rounded border shrink-0 ${
                   nextCatalystCountdown.isWithinLockWindow
                     ? 'bg-red-500/15 text-red-300 border-red-500/30'
                     : nextCatalystCountdown.isWithinAlertWindow
@@ -1167,7 +1232,7 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={async () => {
@@ -1178,14 +1243,14 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                     setPreEventAlertsEnabled(nextEnabled);
                     void saveUserMacroState({ preEventAlertsEnabled: nextEnabled });
                   }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer whitespace-nowrap ${
                     preEventAlertsEnabled
                       ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                       : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
                   }`}
                 >
-                  {preEventAlertsEnabled ? <Bell className="w-3 h-3" /> : <BellOff className="w-3 h-3" />}
-                  <span>{preEventAlertsEnabled ? '15m Alerts On' : 'Enable 15m Alerts'}</span>
+                  {preEventAlertsEnabled ? <Bell className="w-3 h-3 shrink-0" /> : <BellOff className="w-3 h-3 shrink-0" />}
+                  <span>{preEventAlertsEnabled ? '15m Alerts On' : '15m Alerts'}</span>
                 </button>
 
                 <button
@@ -1195,15 +1260,15 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                     setAutoLockBeforeCritical(nextLock);
                     void saveUserMacroState({ autoLockBeforeCritical: nextLock });
                   }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer whitespace-nowrap ${
                     autoLockBeforeCritical
                       ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
                       : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
                   }`}
                   title="Automatically lock execution for 10m if T-5m before a Critical release"
                 >
-                  <Lock className="w-3 h-3" />
-                  <span>{autoLockBeforeCritical ? '5m Auto-Lock On' : '5m Auto-Lock Off'}</span>
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>{autoLockBeforeCritical ? '5m Auto-Lock On' : '5m Auto-Lock'}</span>
                 </button>
               </div>
             </div>
@@ -1212,50 +1277,52 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
           {/* Quick Compact Market Pulse Banner (Toggled via Config) */}
           {showMarketTicker && (
             <div className="bg-gradient-to-b from-[#0E131F]/90 to-[#0B0F19]/90 backdrop-blur-xl border border-white/[0.06] rounded-2xl p-3 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
-                  Live Market Pulse:
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                <span className="col-span-2 sm:col-span-1 inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
+                  Live Market Pulse
                 </span>
                 <span className="text-white font-mono font-bold tabular-nums">Gold ${liveTelemetry.gold.after.toFixed(1)}</span>
-                <span className="text-white/20">·</span>
+                <span className="text-white/20 hidden sm:inline">·</span>
                 <span className="text-white font-mono font-bold tabular-nums">DXY {liveTelemetry.dxy.after.toFixed(2)}</span>
-                <span className="text-white/20">·</span>
-                <span className="text-white font-mono font-bold tabular-nums">10Y Yield {liveTelemetry.us10y.after.toFixed(2)}%</span>
-                <span className="text-white/20">·</span>
-                <span className="text-emerald-400 font-mono font-bold tabular-nums">Fed Cut: {liveTelemetry.fedWatch.prob25bpCut}%</span>
+                <span className="text-white/20 hidden sm:inline">·</span>
+                <span className="text-white font-mono font-bold tabular-nums">10Y {liveTelemetry.us10y.after.toFixed(2)}%</span>
+                <span className="text-white/20 hidden sm:inline">·</span>
+                <span className="text-emerald-400 font-mono font-bold tabular-nums">Fed Cut {liveTelemetry.fedWatch.prob25bpCut}%</span>
                 <span className="text-white/20 hidden md:inline">·</span>
                 <span className="text-slate-400 hidden md:inline">Regime: <strong className="text-white">{activeRegimeInfo.name}</strong></span>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-1 sm:pt-0 border-t border-white/[0.06] sm:border-t-0">
                 <button
                   type="button"
                   onClick={() => setIsAiDispatchModalOpen(true)}
-                  className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#7C4DFF]/25 to-[#00E676]/20 hover:from-[#7C4DFF]/35 hover:to-[#00E676]/30 border border-[#7C4DFF]/40 text-[11px] font-bold text-white transition cursor-pointer flex items-center gap-1 shadow-sm active:scale-95"
+                  className="px-2.5 py-1.5 sm:py-1 rounded-lg bg-gradient-to-r from-[#7C4DFF]/25 to-[#00E676]/20 hover:from-[#7C4DFF]/35 hover:to-[#00E676]/30 border border-[#7C4DFF]/40 text-[11px] font-bold text-white transition cursor-pointer flex items-center gap-1 shadow-sm active:scale-95 whitespace-nowrap"
                   title="Open Executive AI Macro Dispatch"
                 >
                   <Sparkles className="w-3 h-3 text-[#B388FF]" />
                   <span>AI Daily Dispatch</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMacroActiveTab('pulse');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="text-[11px] font-semibold text-[#B388FF] hover:text-white transition cursor-pointer flex items-center gap-1"
-                >
-                  <span>Open 8-Asset Pulse →</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fetchMacroTelemetry(true)}
-                  disabled={isFetchingFeed}
-                  className="p-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
-                  title="Refresh Live Telemetry"
-                >
-                  <RefreshCw className={`w-3 h-3 text-[#B388FF] ${isFetchingFeed ? 'animate-spin' : ''}`} />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMacroActiveTab('pulse');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="text-[11px] font-semibold text-[#B388FF] hover:text-white transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <span>8-Asset Pulse →</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fetchMacroTelemetry(true)}
+                    disabled={isFetchingFeed}
+                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 hover:text-white transition cursor-pointer"
+                    title="Refresh Live Telemetry"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#B388FF] ${isFetchingFeed ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2226,11 +2293,6 @@ export const MacroNewsEventDashboard: React.FC<MacroNewsEventDashboardProps> = (
                   </div>
                 ))}
               </div>
-            </div>
-
-            {/* CARD 6: Kronos Financial Foundation Model Bridge */}
-            <div className="md:col-span-2">
-              <KronosConfigPanel />
             </div>
           </div>
         </div>

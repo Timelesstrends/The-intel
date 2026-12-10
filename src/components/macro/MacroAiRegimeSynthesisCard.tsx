@@ -87,26 +87,27 @@ export const MacroAiRegimeSynthesisCard: React.FC<MacroAiRegimeSynthesisCardProp
     <div className="bg-[#0E131F] border border-emerald-500/30 rounded-2xl p-4 sm:p-5 shadow-lg space-y-3 font-sans transition-all">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-md">
+        <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-md shrink-0">
             <Compass className="w-4 h-4 text-white" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+              <span className="uppercase text-emerald-300 font-bold">
                 AI Yield Curve & Regime Synthesis
               </span>
-              <span className="text-xs text-slate-400 font-mono">
-                2s10s Spread: {curveSlopeBps >= 0 ? '+' : ''}{curveSlopeBps} bps
+              <span className="text-white/25">·</span>
+              <span className="text-slate-400 tabular-nums">
+                2s10s: {curveSlopeBps >= 0 ? '+' : ''}{curveSlopeBps} bps
               </span>
             </div>
-            <h3 className="text-sm sm:text-base font-bold text-white tracking-tight mt-0.5">
+            <h3 className="text-sm sm:text-base font-bold text-white tracking-tight mt-0.5 break-words">
               Macro Regime Intelligence: {activeRegime}
             </h3>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-center">
+        <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto shrink-0">
           {synthesisIntel ? (
             <>
               <button
@@ -140,7 +141,7 @@ export const MacroAiRegimeSynthesisCard: React.FC<MacroAiRegimeSynthesisCardProp
               type="button"
               onClick={fetchSynthesis}
               disabled={isLoading}
-              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:opacity-90 text-white text-xs font-bold transition shadow-md cursor-pointer flex items-center gap-2 active:scale-95 disabled:opacity-50"
+              className="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:opacity-90 text-white text-xs font-bold transition shadow-md cursor-pointer flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
             >
               <Sparkles className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>{isLoading ? 'Synthesizing Macro Regime...' : 'Generate Regime Synthesis'}</span>

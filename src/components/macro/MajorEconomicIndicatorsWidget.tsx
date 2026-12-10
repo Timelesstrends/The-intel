@@ -33,7 +33,7 @@ import { apiFetch } from '../../lib/api';
 interface MajorEconomicIndicatorsWidgetProps {
   onSelectEvent?: (eventId: string) => void;
   onApplyIndicatorToEvent?: (mappedCoreId: string, value: number, rawText: string) => void;
-  onApplyAllIndicators?: (records: BlsIndicatorRecord[]) => void;
+  onApplyAllIndicators?: (records: BlsIndicatorRecord[], silent?: boolean) => void;
   onOpenFeedModal?: () => void;
   defaultExpanded?: boolean;
   className?: string;
@@ -60,9 +60,12 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
     }
     return 'snapshot';
   });
+  const lastAppliedSigRef = React.useRef<string>('');
+  const isRefreshingRef = React.useRef<boolean>(false);
 
   const handleRefreshBlsFeed = async (force = true) => {
-    if (isRefreshingFeed) return;
+    if (isRefreshingRef.current) return;
+    isRefreshingRef.current = true;
     setIsRefreshingFeed(true);
     try {
       const cacheBuster = `_t=${Date.now()}`;
@@ -74,6 +77,12 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
         if (data?.rawXml && typeof data.rawXml === 'string') {
           setFeedXml(data.rawXml);
           setFeedSourceState(data.isCachedFallback ? 'snapshot' : 'live');
+          const parsed = parseBlsRssFeedXml(data.rawXml);
+          const sig = parsed.indicators.map((ind) => `${ind.id}:${ind.valueNum}`).join('|');
+          if (!data.isCachedFallback && parsed.indicators.length > 0 && sig !== lastAppliedSigRef.current) {
+            lastAppliedSigRef.current = sig;
+            onApplyAllIndicators?.(parsed.indicators, !force);
+          }
         } else {
           setFeedSourceState(data?.isCachedFallback === false ? 'live' : 'snapshot');
         }
@@ -81,6 +90,7 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
     } catch {
       // Retain existing XML/snapshot silently
     } finally {
+      isRefreshingRef.current = false;
       setIsRefreshingFeed(false);
     }
   };
@@ -89,7 +99,22 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
     if (feedSourceState !== 'custom') {
       handleRefreshBlsFeed(false);
     }
-  }, []);
+    const onGlobalRefresh = () => {
+      if (feedSourceState !== 'custom') {
+        handleRefreshBlsFeed(true);
+      }
+    };
+    window.addEventListener('the-intel-refresh-all', onGlobalRefresh);
+    const interval = setInterval(() => {
+      if (feedSourceState !== 'custom') {
+        handleRefreshBlsFeed(false);
+      }
+    }, 300_000);
+    return () => {
+      window.removeEventListener('the-intel-refresh-all', onGlobalRefresh);
+      clearInterval(interval);
+    };
+  }, [feedSourceState]);
 
   const feedData = useMemo(() => {
     return parseBlsRssFeedXml(feedXml);
@@ -220,11 +245,27 @@ export const MajorEconomicIndicatorsWidget: React.FC<MajorEconomicIndicatorsWidg
                 type="button"
                 onClick={() => handleRefreshBlsFeed(true)}
                 disabled={isRefreshingFeed}
-                title="Attempt live fetch from BLS RSS feed"
+                title="Fetch live BLS/FRED RSS feed now"
                 className="h-8 w-8 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition cursor-pointer border border-white/10 disabled:opacity-50 inline-flex items-center justify-center shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
               </button>
+
+              {feedSourceState === 'custom' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      localStorage.removeItem('trademind_bls_custom_feed_xml');
+                    }
+                    setFeedSourceState('live');
+                    void handleRefreshBlsFeed(true);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Use Live Auto-Feed
+                </button>
+              )}
 
               {/* Open full modal if available */}
               {onOpenFeedModal && (

@@ -100,60 +100,70 @@ export const MacroAiTradeAuditorModal: React.FC<MacroAiTradeAuditorModalProps> =
   const isWait = tradeIdea.direction === 'Wait';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md animate-fade-in font-sans">
-      <div className="relative w-full max-w-2xl max-h-[90vh] bg-[#0E131F] text-slate-100 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/75 backdrop-blur-md animate-fade-in font-sans">
+      <div className="relative w-full max-w-2xl max-h-[92vh] bg-[#0E131F] text-slate-100 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-sky-900/30 via-transparent to-purple-900/20">
-          <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-lg ${
-              isBuy
-                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : isWait
-                ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-                : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-            }`}>
-              <Shield className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-1.5">
-                  <span>AI Macro Thesis Auditor:</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-5 border-b border-white/10 bg-gradient-to-r from-sky-900/30 via-transparent to-purple-900/20 shrink-0">
+          <div className="flex items-start justify-between gap-2.5 min-w-0 flex-1">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-lg shrink-0 ${
+                isBuy
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : isWait
+                  ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                  : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+              }`}>
+                <Shield className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm sm:text-lg font-bold text-white tracking-tight leading-snug break-words">
+                  AI Macro Thesis Auditor:{' '}
                   <span className={isBuy ? 'text-emerald-400' : isWait ? 'text-amber-400' : 'text-rose-400'}>
                     {tradeIdea.direction} {tradeIdea.asset}
                   </span>
                 </h2>
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 font-bold">
-                  Gemini 4 Audit
-                </span>
+                <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 leading-snug">
+                  <span className="text-sky-300 font-mono">Gemini 4 Audit</span>
+                  <span className="text-white/25 mx-1.5">·</span>
+                  <span>Rate sensitivity & liquidity trap check</span>
+                </p>
               </div>
-              <p className="text-xs text-slate-400">
-                Institutional sanity-check, rate sensitivity & liquidity trap verification
-              </p>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close audit modal"
+              className="sm:hidden p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
             <button
               type="button"
               onClick={fetchAudit}
               disabled={isLoading}
               title="Re-audit Setup"
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-sky-400' : ''}`} />
+              <span className="sm:hidden">Re-audit</span>
             </button>
             <button
               type="button"
               onClick={handleCopy}
               title="Copy Audit"
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="Close audit modal"
+              className="hidden sm:inline-flex p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

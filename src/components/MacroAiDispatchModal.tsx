@@ -146,42 +146,50 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md animate-fade-in font-sans">
-      <div className="relative w-full max-w-3xl max-h-[90vh] bg-[#0E131F] text-slate-100 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/75 backdrop-blur-md animate-fade-in font-sans">
+      <div className="relative w-full max-w-3xl max-h-[92vh] bg-[#0E131F] text-slate-100 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-purple-900/30 via-transparent to-blue-900/20">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7C4DFF] to-[#00E676] flex items-center justify-center shadow-lg shadow-[#7C4DFF]/20">
-              <Sparkles className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-5 border-b border-white/10 bg-gradient-to-r from-purple-900/30 via-transparent to-blue-900/20 shrink-0">
+          <div className="flex items-start justify-between gap-2.5 min-w-0 flex-1">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7C4DFF] to-[#00E676] flex items-center justify-center shadow-lg shadow-[#7C4DFF]/20 shrink-0">
+                <Sparkles className="w-5 h-5 text-white" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm sm:text-lg font-bold text-white tracking-tight leading-snug">
                   Executive AI Macro Dispatch
                 </h2>
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
-                  Gemini 4 Hydrogen
-                </span>
+                <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 leading-snug">
+                  <span className="text-emerald-300 font-mono">Gemini 4 Hydrogen</span>
+                  <span className="text-white/25 mx-1.5">·</span>
+                  <span>Morning debrief, rates & trade posture</span>
+                </p>
               </div>
-              <p className="text-xs text-slate-400">
-                Institutional morning debrief, rates transmission, and desk trade posture
-              </p>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close dispatch modal"
+              className="sm:hidden p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleToggleSpeech}
               title={isSpeaking ? 'Mute Speech' : 'Listen to Audio Briefing'}
-              className={`p-2 rounded-xl border transition cursor-pointer flex items-center gap-1.5 text-xs font-semibold ${
+              className={`px-2.5 py-2 rounded-xl border transition cursor-pointer flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
                 isSpeaking
                   ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 animate-pulse'
                   : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
               }`}
             >
               {isSpeaking ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              <span className="hidden sm:inline">{isSpeaking ? 'Stop Audio' : 'Audio Brief'}</span>
+              <span>{isSpeaking ? 'Stop Audio' : 'Audio Brief'}</span>
             </button>
 
             <button
@@ -189,7 +197,7 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
               onClick={fetchDispatch}
               disabled={isLoading}
               title="Regenerate Dispatch"
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50 shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-[#B388FF]' : ''}`} />
             </button>
@@ -198,7 +206,7 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
               type="button"
               onClick={handleCopy}
               title="Copy Dispatch"
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
             </button>
@@ -206,7 +214,8 @@ export const MacroAiDispatchModal: React.FC<MacroAiDispatchModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="Close dispatch modal"
+              className="hidden sm:inline-flex p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

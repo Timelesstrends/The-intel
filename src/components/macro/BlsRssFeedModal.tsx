@@ -22,12 +22,13 @@ import {
   BlsIndicatorRecord,
   OFFICIAL_BLS_FEED_XML
 } from '../../lib/blsRssService';
+import { apiFetch } from '../../lib/api';
 
 interface BlsRssFeedModalProps {
   isOpen: boolean;
   onClose: () => void;
   onApplyIndicatorToEvent?: (mappedCoreId: string, value: number, rawText: string) => void;
-  onApplyAllIndicators?: (records: BlsIndicatorRecord[]) => void;
+  onApplyAllIndicators?: (records: BlsIndicatorRecord[], silent?: boolean) => void;
 }
 
 export const BlsRssFeedModal: React.FC<BlsRssFeedModalProps> = ({
@@ -41,6 +42,44 @@ export const BlsRssFeedModal: React.FC<BlsRssFeedModalProps> = ({
   const [customXmlInput, setCustomXmlInput] = useState<string>(feedXml);
   const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
   const [appliedAll, setAppliedAll] = useState<boolean>(false);
+  const [isSyncingLive, setIsSyncingLive] = useState<boolean>(false);
+  const [feedMode, setFeedMode] = useState<'live' | 'snapshot' | 'custom'>(() => {
+    if (typeof window !== 'undefined' && localStorage.getItem('trademind_bls_custom_feed_xml')) {
+      return 'custom';
+    }
+    return 'snapshot';
+  });
+
+  const fetchLiveFeed = async (force = true) => {
+    setIsSyncingLive(true);
+    try {
+      const res = await apiFetch(`/api/bls-latest-feed?${force ? 'force=true&' : ''}_t=${Date.now()}`, {
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.rawXml && typeof data.rawXml === 'string') {
+          setFeedXml(data.rawXml);
+          setCustomXmlInput(data.rawXml);
+          setFeedMode(data.isCachedFallback ? 'snapshot' : 'live');
+          const parsed = parseBlsRssFeedXml(data.rawXml);
+          if (!data.isCachedFallback && parsed.indicators.length > 0) {
+            onApplyAllIndicators?.(parsed.indicators, true);
+          }
+        }
+      }
+    } catch {
+      // Retain existing XML silently
+    } finally {
+      setIsSyncingLive(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (isOpen && feedMode !== 'custom') {
+      void fetchLiveFeed(false);
+    }
+  }, [isOpen, feedMode]);
 
   const feedData = useMemo(() => {
     return parseBlsRssFeedXml(feedXml);
@@ -81,6 +120,7 @@ export const BlsRssFeedModal: React.FC<BlsRssFeedModalProps> = ({
     if (!customXmlInput.trim()) return;
     saveBlsFeedXml(customXmlInput);
     setFeedXml(customXmlInput);
+    setFeedMode('custom');
     setIsEditingXml(false);
   };
 
@@ -88,67 +128,97 @@ export const BlsRssFeedModal: React.FC<BlsRssFeedModalProps> = ({
     const defaultXml = resetBlsFeedXml();
     setFeedXml(defaultXml);
     setCustomXmlInput(defaultXml);
+    setFeedMode('live');
     setIsEditingXml(false);
+    void fetchLiveFeed(true);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-fade-in font-sans">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/80 backdrop-blur-md animate-fade-in font-sans">
       <div className="relative w-full max-w-4xl max-h-[92vh] bg-[#0A0E17] text-slate-100 border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-emerald-950/40 via-transparent to-sky-950/30">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
-              <Landmark className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
-                  Official 1st-Party Agency Feed
-                </span>
-                <span className="text-xs text-slate-400 font-mono">
-                  {feedData.pubDate}
-                </span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-5 border-b border-white/10 bg-gradient-to-r from-emerald-950/40 via-transparent to-sky-950/30 shrink-0">
+          <div className="flex items-start justify-between gap-2.5 min-w-0 flex-1">
+            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
+                <Landmark className="w-5 h-5 text-white" />
               </div>
-              <h2 className="text-base sm:text-lg font-bold text-white tracking-tight mt-0.5 flex items-center gap-2">
-                <span>U.S. Bureau of Labor Statistics (BLS)</span>
-                <span className="text-xs font-normal text-slate-400 hidden sm:inline">
-                  Major Economic Indicators Stream
-                </span>
-              </h2>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                  <span className="uppercase text-emerald-300 font-bold">
+                    {feedMode === 'live'
+                      ? 'Live BLS Auto-Feed'
+                      : feedMode === 'custom'
+                      ? 'Custom XML Override'
+                      : 'Verified BLS Snapshot'}
+                  </span>
+                  <span className="text-white/25">·</span>
+                  <span className="text-slate-400 truncate">{feedData.pubDate}</span>
+                </div>
+                <h2 className="text-sm sm:text-lg font-bold text-white tracking-tight mt-0.5 break-words">
+                  U.S. Bureau of Labor Statistics (BLS)
+                </h2>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close BLS modal"
+              className="sm:hidden p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-center">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (feedMode === 'custom') {
+                  resetBlsFeedXml();
+                  setFeedMode('live');
+                }
+                void fetchLiveFeed(true);
+              }}
+              disabled={isSyncingLive}
+              className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isSyncingLive ? 'animate-spin' : ''}`} />
+              <span>{isSyncingLive ? 'Fetching...' : 'Live Sync'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setIsEditingXml(!isEditingXml)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
                 isEditingXml
                   ? 'bg-purple-500/20 border-purple-500/40 text-purple-300'
                   : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
               }`}
             >
               <FileCode className="w-3.5 h-3.5" />
-              <span>{isEditingXml ? 'Close XML Editor' : 'View / Edit Feed XML'}</span>
+              <span>{isEditingXml ? 'Close XML' : 'XML Override'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleApplyAll}
-              className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shadow-md ${
+              className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shadow-md ${
                 appliedAll
                   ? 'bg-emerald-500 text-white shadow-emerald-500/30'
                   : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white hover:opacity-95'
               }`}
             >
               {appliedAll ? <Check className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
-              <span>{appliedAll ? 'All Indicators Applied!' : 'Sync All to Calendar'}</span>
+              <span>{appliedAll ? 'Applied!' : 'Sync to Calendar'}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="Close BLS modal"
+              className="hidden sm:inline-flex p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -324,15 +394,14 @@ export const BlsRssFeedModal: React.FC<BlsRssFeedModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-3 sm:p-4 border-t border-white/10 bg-black/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span>Channel: {feedData.title} · Base: https://www.bls.gov/feeds</span>
+        <div className="p-3 sm:p-4 border-t border-white/10 bg-black/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">Channel: {feedData.title} · Source: BLS / FRED Automated Feed</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold transition cursor-pointer self-end sm:self-auto"
+            className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold transition cursor-pointer self-end sm:self-auto shrink-0"
           >
             Done
           </button>

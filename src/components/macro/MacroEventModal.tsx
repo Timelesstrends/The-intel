@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import { MacroNewsEvent, SnapshotAnalysisResult } from '../../data/macroProtocolData';
 import { MacroAiPlaybookCard } from './MacroAiPlaybookCard';
-import { KronosTrajectoryCanvas } from '../KronosTrajectoryCanvas';
 import { MacroAiMarkdownViewer } from './MacroAiMarkdownViewer';
 import { CollapsiblePanel } from '../CollapsiblePanel';
 
@@ -56,7 +55,7 @@ interface MacroEventModalProps {
   }) => void;
 }
 
-type ModalSectionTab = 'overview' | 'playbook' | 'forensics' | 'kronos';
+type ModalSectionTab = 'overview' | 'playbook' | 'forensics' | 'audit';
 
 export const MacroEventModal: React.FC<MacroEventModalProps> = ({
   isOpen,
@@ -99,6 +98,7 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
   const minVal = Number((fc - spread).toFixed(2));
   const maxVal = Number((fc + spread).toFixed(2));
   const stepVal = event.code === 'NFP' ? 1 : 0.05;
+  const isPreRelease = event.status === 'UPCOMING' && event.actual === null && simulatedActual === null;
   const currVal = simulatedActual !== null ? simulatedActual : analysis.effectiveActual;
 
   return (
@@ -113,10 +113,10 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
         className="w-full max-w-5xl max-h-[92vh] bg-[#0B0F19] border border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-fade-in"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sticky Modal Header */}
-        <div className="bg-[#0E131F] border-b border-white/10 p-3.5 sm:p-4 space-y-3 shrink-0">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
+        {/* Compact Fixed Modal Header (keeps scrollable body open on mobile) */}
+        <div className="bg-[#0E131F] border-b border-white/10 px-3.5 py-3 sm:px-5 sm:py-3.5 shrink-0">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono">
                 <span
                   className={`font-bold uppercase ${
@@ -133,8 +133,8 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                 </span>
                 {event.sourceAgency && (
                   <>
-                    <span className="text-white/20">·</span>
-                    <span className="text-slate-400">{event.sourceAgency}</span>
+                    <span className="text-white/20 hidden sm:inline">·</span>
+                    <span className="text-slate-400 hidden sm:inline">{event.sourceAgency}</span>
                   </>
                 )}
                 <span
@@ -147,7 +147,7 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                   {event.status}
                 </span>
               </div>
-              <h3 id="macro-event-modal-title" className="text-sm sm:text-lg font-bold text-white leading-snug">
+              <h3 id="macro-event-modal-title" className="text-sm sm:text-lg font-bold text-white leading-snug break-words">
                 {event.title}
               </h3>
             </div>
@@ -155,16 +155,19 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+              className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
               aria-label="Close event modal"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
 
+        {/* Scrollable Modal Content Area (Key Prints + Simulator + Tabs + Content scroll smoothly together on mobile) */}
+        <div className="p-3.5 sm:p-5 overflow-y-auto space-y-3.5 flex-1">
           {/* Quick Key Prints Strip + Action Buttons */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
-            <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums bg-black/40 border border-white/10 rounded-xl px-3 py-1.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono tabular-nums bg-black/40 border border-white/10 rounded-xl px-3 py-2">
               <span>
                 Prev: <strong className="text-slate-200">{event.previous}{event.unit}</strong>
               </span>
@@ -179,8 +182,8 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
               <span className="text-white/20">|</span>
               <span>
                 Actual:{' '}
-                <strong className="text-emerald-400">
-                  {currVal !== null ? `${currVal}${event.unit}` : 'Pending'}
+                <strong className={isPreRelease ? 'text-amber-300' : 'text-emerald-400'}>
+                  {isPreRelease ? 'Pending' : `${currVal}${event.unit}`}
                 </strong>
               </span>
               <span className="text-white/20">|</span>
@@ -192,7 +195,7 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowSimulator((s) => !s)}
@@ -239,11 +242,12 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                     logAsset = event.higherIsHawkish ? 'DXY Index' : 'Gold (XAUUSD)';
                     logDir = 'Buy';
                   }
+                  const printSummary = isPreRelease ? `Pending (Est ${event.forecast}${event.unit})` : `${currVal}${event.unit}`;
                   onLogMacroTrade({
                     asset: logAsset,
                     direction: logDir,
                     riskReward: '1:2.5',
-                    notes: `[Macro Modal] ${event.shortName || event.title}: Print ${currVal}${event.unit} vs Fcst ${event.forecast}${event.unit} · Signal: ${analysis.underlyingSignal} · Gold: ${goldBias} (${goldBias === 'Bullish' ? 'Buy' : goldBias === 'Bearish' ? 'Sell' : 'Neutral'})`
+                    notes: `[Macro Modal] ${event.shortName || event.title}: Print ${printSummary} vs Fcst ${event.forecast}${event.unit} · Signal: ${analysis.underlyingSignal} · Gold: ${goldBias} (${goldBias === 'Bullish' ? 'Buy' : goldBias === 'Bearish' ? 'Sell' : 'Neutral'})`
                   });
                 }}
                 className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
@@ -328,13 +332,13 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
             </div>
           )}
 
-          {/* Internal Modal Section Tabs — Prevents long vertical scroll inside the popup */}
-          <div className="flex items-center gap-1 overflow-x-auto scrollbar-none bg-black/40 p-1 rounded-xl border border-white/10">
+          {/* Responsive 2x2 Mobile / 4-Col Desktop Section Tabs (zero clipping) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-black/40 p-1 rounded-xl border border-white/10">
             {[
-              { id: 'overview', label: 'Transmission & Decision', icon: Activity },
-              { id: 'playbook', label: 'AI Playbook & Scenarios', icon: Sparkles },
-              { id: 'forensics', label: 'Sub-Components & Cross-Market', icon: Layers },
-              { id: 'kronos', label: 'Kronos Fan & 14-Q Audit', icon: Shield }
+              { id: 'overview', label: 'Transmission', icon: Activity },
+              { id: 'playbook', label: 'AI Playbook', icon: Sparkles },
+              { id: 'forensics', label: 'Components', icon: Layers },
+              { id: 'audit', label: '14-Q Audit', icon: Shield }
             ].map((tab) => {
               const active = modalTab === tab.id;
               return (
@@ -342,20 +346,17 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setModalTab(tab.id as ModalSectionTab)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     active ? 'bg-[#7C4DFF] text-white shadow-sm' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <tab.icon className="w-3.5 h-3.5" />
-                  <span>{tab.label}</span>
+                  <tab.icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
                 </button>
               );
             })}
           </div>
-        </div>
 
-        {/* Scrollable Modal Content Area */}
-        <div className="p-3.5 sm:p-5 overflow-y-auto space-y-4 flex-1">
           {webSyncNotice && (
             <div className="p-2.5 rounded-xl bg-[#7C4DFF]/10 border border-[#7C4DFF]/30 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
               <span>{webSyncNotice}</span>
@@ -387,7 +388,11 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                     Macro Transmission Chain (Data → Expectations → Yields → USD → Assets)
                   </span>
                   <span className="text-xs font-mono text-slate-400">
-                    Surprise Magnitude: <strong className="text-white">{analysis.surpriseMagnitude} ({analysis.surprisePercent}%)</strong>
+                    {isPreRelease ? (
+                      <>Status: <strong className="text-amber-300">Pending Scheduled Release</strong></>
+                    ) : (
+                      <>Surprise Magnitude: <strong className="text-white">{analysis.surpriseMagnitude} ({analysis.surprisePercent}%)</strong></>
+                    )}
                   </span>
                 </div>
 
@@ -395,14 +400,22 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                   {[
                     {
                       step: '01. SURPRISE',
-                      val: `${analysis.effectiveActual}${event.unit} vs ${event.forecast}${event.unit}`,
-                      sub: `${analysis.surpriseDelta >= 0 ? '+' : ''}${analysis.surpriseDelta}${event.unit} (${analysis.surpriseMagnitude})`,
-                      accent: analysis.surpriseDirection === 'IN_LINE' ? 'text-slate-300' : 'text-amber-400'
+                      val: isPreRelease
+                        ? `Pending vs ${event.forecast}${event.unit}`
+                        : `${analysis.effectiveActual}${event.unit} vs ${event.forecast}${event.unit}`,
+                      sub: isPreRelease
+                        ? `Scheduled ${event.date}`
+                        : `${analysis.surpriseDelta >= 0 ? '+' : ''}${analysis.surpriseDelta}${event.unit} (${analysis.surpriseMagnitude})`,
+                      accent: isPreRelease
+                        ? 'text-amber-300'
+                        : analysis.surpriseDirection === 'IN_LINE'
+                        ? 'text-slate-300'
+                        : 'text-amber-400'
                     },
                     {
                       step: '02. SIGNAL',
                       val: analysis.underlyingSignal,
-                      sub: analysis.headlineVsComponentsVerdict.replace(/_/g, ' '),
+                      sub: isPreRelease ? 'Awaiting print' : analysis.headlineVsComponentsVerdict.replace(/_/g, ' '),
                       accent:
                         analysis.underlyingSignal === 'More Hawkish'
                           ? 'text-red-400'
@@ -571,7 +584,7 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                 </div>
                 <div className="space-y-2">
                   {event.components.map((comp) => {
-                    const cDelta = Number((comp.actual - comp.forecast).toFixed(2));
+                    const cDelta = isPreRelease ? 0 : Number((comp.actual - comp.forecast).toFixed(2));
                     const isHawk = comp.higherIsHawkish ? cDelta > 0 : cDelta < 0;
                     return (
                       <div key={comp.id} className="p-3 rounded-lg bg-[#0E131F] border border-white/5 space-y-2">
@@ -579,21 +592,22 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
                           <span className="text-xs font-semibold text-white">{comp.name}</span>
                           <span
                             className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded shrink-0 tabular-nums ${
-                              cDelta === 0
+                              isPreRelease || cDelta === 0
                                 ? 'bg-white/5 text-slate-400'
                                 : isHawk
                                 ? 'bg-red-500/15 text-red-400'
                                 : 'bg-emerald-500/15 text-emerald-400'
                             }`}
                           >
-                            {cDelta > 0 ? `+${cDelta}` : cDelta}
-                            {comp.unit}
+                            {isPreRelease ? 'Pending' : `${cDelta > 0 ? `+${cDelta}` : cDelta}${comp.unit}`}
                           </span>
                         </div>
                         <div className="grid grid-cols-3 gap-2 py-1 px-2 rounded bg-black/35 font-mono text-[11px] tabular-nums">
                           <span>Prev: {comp.previous}{comp.unit}</span>
                           <span>Fcst: {comp.forecast}{comp.unit}</span>
-                          <span className="font-bold text-white">Act: {comp.actual}{comp.unit}</span>
+                          <span className={`font-bold ${isPreRelease ? 'text-amber-300' : 'text-white'}`}>
+                            Act: {isPreRelease ? 'Pending' : `${comp.actual}${comp.unit}`}
+                          </span>
                         </div>
                         <p className="text-[11px] text-slate-400 leading-relaxed">{comp.interpretationNote}</p>
                       </div>
@@ -698,43 +712,13 @@ export const MacroEventModal: React.FC<MacroEventModalProps> = ({
             </div>
           )}
 
-          {/* MODAL TAB 4: KRONOS FAN & 14-QUESTION AUDIT */}
-          {modalTab === 'kronos' && (
+          {/* MODAL TAB 4: 14-QUESTION INSTITUTIONAL AUDIT */}
+          {modalTab === 'audit' && (
             <div className="space-y-4 animate-fade-in">
-              <div className="p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white flex items-center gap-2 font-mono">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    Kronos Probabilistic Trajectory Fan ({event.code === 'GDP' || event.code === 'RETAIL' ? 'US100' : 'XAUUSD'})
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-400">
-                    {currVal}{event.unit} · {analysis.impliedRegime}
-                  </span>
-                </div>
-                <KronosTrajectoryCanvas
-                  asset={event.code === 'GDP' || event.code === 'RETAIL' ? 'US100' : 'XAUUSD'}
-                  currentPrice={event.code === 'GDP' || event.code === 'RETAIL' ? safeCrossMarket.nasdaq.after : safeCrossMarket.gold.after}
-                  macroBias={
-                    (event.code === 'GDP' || event.code === 'RETAIL'
-                      ? analysis.assetBiases.nasdaq
-                      : analysis.assetBiases.gold) === 'Bullish'
-                      ? 'Bullish'
-                      : (event.code === 'GDP' || event.code === 'RETAIL'
-                          ? analysis.assetBiases.nasdaq
-                          : analysis.assetBiases.gold) === 'Bearish'
-                      ? 'Bearish'
-                      : 'Neutral'
-                  }
-                  surpriseDelta={analysis.surpriseDelta}
-                  regime={analysis.impliedRegime}
-                  compact={true}
-                />
-              </div>
-
               <CollapsiblePanel
                 title="14-Question Institutional Macro Audit & AI Desk Brief"
                 subtitle="Sequential checklist from Expectations → Surprise → Fed → Yields → USD → Invalidation"
-                defaultOpen={false}
+                defaultOpen={true}
                 headerActions={
                   <button
                     type="button"

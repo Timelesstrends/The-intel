@@ -4,7 +4,6 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 
 // Resolve Firebase Project ID & Firestore Database ID
 let FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "";
@@ -223,6 +222,8 @@ function classifyGeminiError(err: any): { status: number; code: string; message:
   };
 }
 
+let hydrogenCooldownUntil = 0;
+
 async function callGeminiContent(params: {
   prompt: string;
   systemInstruction: string;
@@ -231,52 +232,153 @@ async function callGeminiContent(params: {
   thinkingLevel?: ThinkingLevel;
 }): Promise<{ text: string; candidates?: any[] }> {
   const client = getGeminiClient();
-  const timeoutMs = params.timeoutMs ?? 22000;
-  const maxAttempts = 2;
-  let lastErr: any = null;
+  const hasTools = Boolean(params.tools && params.tools.length > 0);
+  const primaryTimeoutMs = Math.min(params.timeoutMs ?? (hasTools ? 9500 : 8000), 10000);
+  const fallbackTimeoutMs = 7000;
+  const hedgeDelayMs = hasTools ? 4000 : 2800;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const config: any = {
-        systemInstruction: params.systemInstruction,
-        thinkingConfig: { thinkingLevel: params.thinkingLevel ?? ThinkingLevel.LOW },
-      };
-      if (params.tools && params.tools.length > 0) {
-        config.tools = params.tools;
-      }
+  const invokeModel = async (
+    model: string,
+    thinkingLevel: ThinkingLevel,
+    timeoutMs: number
+  ): Promise<{ text: string; candidates?: any[] }> => {
+    const config: any = {
+      systemInstruction: params.systemInstruction,
+      thinkingConfig: { thinkingLevel },
+    };
+    if (hasTools) {
+      config.tools = params.tools;
+    }
 
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Gemini API call timed out after ${timeoutMs}ms`)), timeoutMs)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Gemini API call timed out after ${timeoutMs}ms`)),
+        timeoutMs
       );
+    });
 
+    try {
       const response: any = await Promise.race([
         client.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model,
           contents: params.prompt,
           config,
         }),
         timeoutPromise,
       ]);
-
       return {
         text: response?.text ? String(response.text).trim() : "",
         candidates: response?.candidates,
       };
-    } catch (err: any) {
-      lastErr = err;
-      const classified = classifyGeminiError(err);
-      if (
-        attempt < maxAttempts &&
-        (classified.code === "GEMINI_UPSTREAM_ERROR" || classified.code === "GEMINI_TIMEOUT")
-      ) {
-        await new Promise((r) => setTimeout(r, 450 * attempt));
-        continue;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const invokeFlashLiteWithRetry = async (): Promise<{ text: string; candidates?: any[] }> => {
+    try {
+      const res = await invokeModel("gemini-3.1-flash-lite", ThinkingLevel.MINIMAL, fallbackTimeoutMs);
+      if (res.text) return res;
+      throw new Error("Gemini flash-lite returned an empty response.");
+    } catch (firstFlashErr: any) {
+      const flashClass = classifyGeminiError(firstFlashErr);
+      if (flashClass.code === "GEMINI_KEY_INVALID" || flashClass.code === "GEMINI_API_KEY_MISSING") {
+        throw firstFlashErr;
       }
-      throw err;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      return invokeModel("gemini-3.1-flash-lite", ThinkingLevel.MINIMAL, fallbackTimeoutMs);
+    }
+  };
+
+  if (Date.now() < hydrogenCooldownUntil) {
+    try {
+      const fastRes = await invokeFlashLiteWithRetry();
+      if (fastRes.text) return fastRes;
+    } catch {
+      hydrogenCooldownUntil = 0;
     }
   }
 
-  throw lastErr;
+  return new Promise<{ text: string; candidates?: any[] }>((resolve, reject) => {
+    let settled = false;
+    let hedgeStarted = false;
+    let primaryDone = false;
+    let flashDone = false;
+    let lastError: any = null;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finishSuccess = (result: { text: string; candidates?: any[] }) => {
+      if (settled) return;
+      settled = true;
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      resolve(result);
+    };
+
+    const finishErrorIfAllFailed = () => {
+      if (settled) return;
+      if (primaryDone && (!hedgeStarted || flashDone)) {
+        settled = true;
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        reject(lastError || new Error("Gemini generation failed."));
+      }
+    };
+
+    const startFlashHedge = () => {
+      if (settled || hedgeStarted) return;
+      hedgeStarted = true;
+      hydrogenCooldownUntil = Date.now() + 90_000;
+      invokeFlashLiteWithRetry()
+        .then((res) => {
+          flashDone = true;
+          if (res.text) {
+            finishSuccess(res);
+          } else {
+            lastError = lastError || new Error("Gemini flash-lite returned empty text.");
+            finishErrorIfAllFailed();
+          }
+        })
+        .catch((err) => {
+          flashDone = true;
+          lastError = err;
+          finishErrorIfAllFailed();
+        });
+    };
+
+    hedgeTimer = setTimeout(startFlashHedge, hedgeDelayMs);
+
+    invokeModel(
+      "gemini-4-hydrogen",
+      params.thinkingLevel ?? ThinkingLevel.LOW,
+      primaryTimeoutMs
+    )
+      .then((res) => {
+        primaryDone = true;
+        if (res.text) {
+          finishSuccess(res);
+        } else {
+          lastError = new Error("Gemini primary model returned empty text.");
+          startFlashHedge();
+        }
+      })
+      .catch((err: any) => {
+        primaryDone = true;
+        lastError = err;
+        const classified = classifyGeminiError(err);
+        const shouldFailover =
+          classified.code === "GEMINI_TIMEOUT" ||
+          classified.code === "GEMINI_UPSTREAM_ERROR" ||
+          classified.code === "GEMINI_QUOTA_EXHAUSTED";
+        if (!shouldFailover && !hedgeStarted) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          reject(err);
+          return;
+        }
+        startFlashHedge();
+        finishErrorIfAllFailed();
+      });
+  });
 }
 
 export function createApp() {
@@ -606,19 +708,23 @@ export function createApp() {
     }
   }
 
-  // Pre-seed background sync
-  setTimeout(() => {
-    syncRelayedQuotesFromFeeds().catch(() => {});
-  }, 1000);
+  // Pre-seed background sync in long-lived Node runtimes (skip persistent timers in Vercel Serverless)
+  if (!process.env.VERCEL && process.env.VITEST !== "true") {
+    setTimeout(() => {
+      syncRelayedQuotesFromFeeds().catch(() => {});
+    }, 1000).unref();
 
-  // Periodic background refresh every 2 minutes
-  setInterval(() => {
-    syncRelayedQuotesFromFeeds().catch(() => {});
-  }, 120000);
+    // Periodic background refresh every 2 minutes
+    setInterval(() => {
+      syncRelayedQuotesFromFeeds().catch(() => {});
+    }, 120000).unref();
+  }
 
   // API Endpoint: Get live / relayed market prices
-  app.get("/api/live-market-prices", (req, res) => {
-    if (Date.now() - lastRelaySync > 60000) {
+  app.get("/api/live-market-prices", async (_req, res) => {
+    if (lastRelaySync === 0) {
+      await syncRelayedQuotesFromFeeds().catch(() => {});
+    } else if (Date.now() - lastRelaySync > 60000) {
       syncRelayedQuotesFromFeeds().catch(() => {});
     }
     return res.json({
@@ -1125,95 +1231,76 @@ Do not include filler greetings or disclaimers.
       }
 
       let prompt = "";
-      const systemInstruction = "You are the Chief Global Macro Strategist and Quantitative Risk Officer for an institutional macro hedge fund. Provide authoritative, precise market intelligence tailored strictly to the live numbers supplied. Structure your analysis with clear markdown headers, bold metrics, and direct institutional takeaways. Do not give generic disclaimers or conversational greetings.";
+      const systemInstruction = "You are the Chief Global Macro Strategist for an institutional desk. Keep total response crisp, scannable, and strictly under 240 words using compact Markdown headers and short bullets tailored to the live metrics supplied. No generic disclaimers or greetings.";
 
       if (action === "event_playbook") {
         prompt = `
-You are generating a live institutional AI Macro Playbook for the following economic event on ${new Date().toISOString().slice(0, 10)}:
-- Event Title: ${payload.eventTitle || "Economic Event"}
-- Status: ${payload.status || "RELEASED"}
-- Category: ${payload.category || "macro"}
-- Actual Print: ${payload.actual !== undefined && payload.actual !== null ? payload.actual : "Pending"} ${payload.unit || ""}
-- Consensus Forecast: ${payload.forecast !== undefined && payload.forecast !== null ? payload.forecast : "N/A"} ${payload.unit || ""}
-- Previous Print: ${payload.previous !== undefined && payload.previous !== null ? payload.previous : "N/A"} ${payload.unit || ""}
-- Sub-components / Companions: ${JSON.stringify(payload.companionComponents || [])}
-- Current Macro Regime: ${payload.activeRegime || "Disinflationary Expansion"}
-- Current US 2Y Yield: ${payload.yield2Y || "4.28"}% | US 10Y Yield: ${payload.yield10Y || "4.45"}%
+Generate a concise institutional AI Macro Playbook (${new Date().toISOString().slice(0, 10)}):
+- Event: ${payload.eventTitle || "Economic Event"} (${payload.status || "UPCOMING"}) | Category: ${payload.category || "macro"}
+- Actual: ${payload.actual !== undefined && payload.actual !== null ? payload.actual : "Pending"}${payload.unit || ""} | Consensus: ${payload.forecast ?? "N/A"}${payload.unit || ""} | Prior: ${payload.previous ?? "N/A"}${payload.unit || ""}
+- Regime: ${payload.activeRegime || "REFLATION"} | US 2Y: ${payload.yield2Y || "4.28"}% | US 10Y: ${payload.yield10Y || "4.45"}%
+- Components: ${JSON.stringify((payload.companionComponents || []).slice(0, 4))}
 
-Format strictly in Markdown matching these exact section headers so downstream cards parse cleanly:
+Use these exact Markdown headers cleanly (1 tight sentence per bullet):
 ### ⚡ INSTITUTIONAL AI EVENT PLAYBOOK: ${String(payload.eventTitle || "MACRO EVENT").toUpperCase()}
-**Macro Bias & Vector:** \`<HAWKISH or DOVISH or NEUTRAL BIAS>\` | **Event Status:** \`${payload.status || "RELEASED"}\`
+**Macro Bias & Vector:** \`<HAWKISH or DOVISH or NEUTRAL BIAS>\` | **Event Status:** \`${payload.status || "UPCOMING"}\`
 **Actual:** \`${payload.actual ?? "Pending"}${payload.unit || ""}\` vs **Consensus:** \`${payload.forecast ?? "N/A"}${payload.unit || ""}\` (Prior: \`${payload.previous ?? "N/A"}${payload.unit || ""}\`) | **US 2Y/10Y Rates:** \`${payload.yield2Y || "4.28"}% / ${payload.yield10Y || "4.45"}%\`
 
 #### 1. 🏛️ MACRO REGIME & CENTRAL BANK TRANSMISSION
-- **Federal Reserve Reaction Function:** <specific transmission analysis>
-- **Yield Curve Vector:** <2Y/10Y slope & curve behavior>
+- **Federal Reserve Reaction Function:** <1 concise sentence>
+- **Yield Curve Vector:** <1 concise sentence>
 
 #### 2. 🎯 CROSS-ASSET LIQUIDITY PLAYBOOK
-- **🟡 Gold (XAU/USD):** <specific level & flow plan>
-- **📈 Equities (US100 / US30):** <specific setup>
-- **💵 US Dollar Index (DXY) & FX Majors:** <specific dollar/FX direction>
+- **🟡 Gold (XAU/USD):** <1 concise line>
+- **📈 Equities (US100 / US30):** <1 concise line>
+- **💵 US Dollar Index (DXY) & FX Majors:** <1 concise line>
 
 #### 3. ⚠️ INSTITUTIONAL EXECUTION & TRAP PROTOCOL
-- **Wave 1 (0–5 min):** <spread & sweep protocol>
-- **Wave 2 (5–15 min):** <stop-hunt trap check>
-- **Wave 3 (15–60 min):** <confirmed institutional trend trigger>
+- **Wave 1 (0–5 min):** <brief rule>
+- **Wave 2 (5–15 min):** <brief trap check>
+- **Wave 3 (15–60 min):** <confirmed entry trigger>
 
 #### 4. 🛡️ CRITICAL RISK & INVALIDATION
-- <concrete invalidation levels and yield triggers>
+- <1 concrete invalidation line>
 `;
       } else if (action === "regime_synthesis") {
         prompt = `
-Synthesize the live Global Macro Regime and Capital Flow Dynamics as of ${new Date().toISOString()}:
-- Active Regime: ${payload.activeRegime || "Disinflationary Expansion"}
-- US 2-Year Treasury Yield: ${payload.yield2Y || "4.28"}%
-- US 10-Year Treasury Yield: ${payload.yield10Y || "4.45"}%
-- 2s10s Curve Slope: ${payload.yield10Y && payload.yield2Y ? Math.round((payload.yield10Y - payload.yield2Y) * 100) : 17} bps
-- US Dollar Index (DXY): ${payload.dxy || "101.45"}
-- Gold (XAU/USD): $${payload.goldPrice || "4132"}
-- Nasdaq 100 (US100): ${payload.nasdaqPrice || "27115"}
-- Dow Jones (US30): ${payload.dowPrice || "52162"}
-- Market Sentiment / Fear & Greed: ${payload.sentimentIndex || "Neutral"}
+Synthesize the live Global Macro Regime (${new Date().toISOString().slice(0, 10)}):
+- Regime: ${payload.activeRegime || "REFLATION"} | US 2Y: ${payload.yield2Y || "4.28"}% | US 10Y: ${payload.yield10Y || "4.45"}% (2s10s: ${payload.yield10Y && payload.yield2Y ? Math.round((payload.yield10Y - payload.yield2Y) * 100) : 17} bps)
+- DXY: ${payload.dxy || "102.29"} | Gold: $${payload.goldPrice || "4136"} | US100: ${payload.nasdaqPrice || "27115"} | US30: ${payload.dowPrice || "52162"} | Sentiment: ${payload.sentimentIndex || "Neutral"}
 
-Provide an authoritative hedge fund macro synthesis in Markdown covering:
-1. Yield Curve Dynamics (2Y, 10Y, 2s10s spread & Fed policy path)
-2. Cross-Asset Capital Flow Transmission (Gold, Equities, DXY)
-3. Highest Conviction Asset Biases
-4. Macro Risk & Regime Invalidation Triggers
+Respond concisely in 4 short Markdown sections (~200 words total):
+1. Yield Curve & Fed Path
+2. Cross-Asset Capital Flows (Gold, Equities, DXY)
+3. Top Conviction Asset Biases
+4. Invalidation Triggers
 `;
       } else if (action === "trade_idea_audit") {
         prompt = `
-Audit this trader's macro trade setup against live yields & macro conditions:
-- Asset: ${payload.asset || "XAUUSD"}
-- Direction: ${payload.direction || "Buy"}
-- Core Thesis: "${payload.thesis || "Macro breakout"}"
-- Macro Catalyst: "${payload.catalyst || "Upcoming release"}"
-- Entry Price: ${payload.entryPrice || "Market"}
-- Stop Loss: ${payload.stopLoss || "Tight"}
-- Take Profit: ${payload.takeProfit || "Target"}
-- Risk/Reward: ${payload.riskReward || "1:2.5"}
-- Current 2Y Yield: ${payload.currentYield2Y || "4.28"}% | 10Y Yield: ${payload.currentYield10Y || "4.45"}% | DXY: ${payload.dxyPrice || "101.45"}
+Audit this trade setup against live rates (${new Date().toISOString().slice(0, 10)}):
+- Trade: ${payload.direction || "Buy"} ${payload.asset || "XAUUSD"} | Thesis: "${payload.thesis || "Macro setup"}" | Catalyst: "${payload.catalyst || "Macro event"}"
+- Entry: ${payload.entryPrice || "Market"} | SL: ${payload.stopLoss || "Tight"} | TP: ${payload.takeProfit || "Target"} | R:R: ${payload.riskReward || "1:2.0"}
+- Rates: 2Y ${payload.currentYield2Y || "4.28"}% | 10Y ${payload.currentYield10Y || "4.45"}% | DXY ${payload.dxyPrice || "102.29"}
 
-Provide an institutional trade sanity check in Markdown covering:
-1. Confluence Score (0-100) and Institutional Verdict (Authorized / Caution / Invalidation Alert).
-2. Macro Tailwinds vs Headwinds (including bond yield and currency drag).
-3. Liquidity Trap & Noise Check against ATR and Fair Value Gaps.
-4. Tactical Execution Directives.
+Respond in 4 concise Markdown bullets (~180 words total):
+1. Confluence Score (0-100) & Verdict (Authorized / Caution / Invalidation)
+2. Yield & Dollar Tailwinds vs Headwinds
+3. Liquidity Sweep / Stop Placement Check
+4. Tactical Execution Directive
 `;
       } else if (action === "daily_macro_dispatch") {
         prompt = `
-Produce a fresh Executive Global Macro Dispatch for ${payload.currentDate || new Date().toISOString().slice(0, 10)} (generated at ${new Date().toISOString()}):
-- Session Phase: ${payload.sessionPhase || "Live Market Session"}
-- Active Macro Regime: ${payload.activeRegime || "Disinflationary Expansion"}
-- Key Scheduled Events Today: ${JSON.stringify(payload.highImpactEventsToday || [])}
-- Yields: US 2Y = ${payload.yields?.us2y || "4.28"}%, US 10Y = ${payload.yields?.us10y || "4.45"}%
-- Live Quotes: ${JSON.stringify(payload.quotes || {})}
+Produce a crisp Executive Global Macro Dispatch for ${payload.currentDate || new Date().toISOString().slice(0, 10)}:
+- Session: ${payload.sessionPhase || "Live Market Session"} | Regime: ${payload.activeRegime || "REFLATION"}
+- Catalysts: ${JSON.stringify((payload.highImpactEventsToday || []).slice(0, 3).map((e: any) => ({ title: e.shortName || e.title, date: e.date, fcst: e.forecast })))}
+- US 2Y: ${payload.yields?.us2y || "4.79"}% | US 10Y: ${payload.yields?.us10y || "5.27"}%
+- Quotes: ${JSON.stringify(payload.quotes || {})}
 
-Write a high-conviction 4-section executive dispatch in Markdown:
-1. Global Macro Narrative & Dominant Theme
-2. Volatility Windows & Critical Release Times
-3. Institutional Asset Matrix (Yields, Gold, Equities, FX)
-4. Top 3 Golden Execution Directives for the session
+Keep under 220 words in 4 sharp Markdown sections:
+1. Dominant Macro Narrative
+2. Key Catalyst & Volatility Windows
+3. Asset Matrix (Yields, Gold, Equities, USD)
+4. Top 3 Execution Directives
 `;
       } else {
         return res.status(400).json({ error: `Unknown action: ${action}` });
@@ -1224,7 +1311,7 @@ Write a high-conviction 4-section executive dispatch in Markdown:
           prompt,
           systemInstruction,
           thinkingLevel: ThinkingLevel.LOW,
-          timeoutMs: 22000,
+          timeoutMs: 12000,
         });
         if (!result.text) {
           return res.status(502).json({ error: "Gemini returned an empty macro intelligence response." });
@@ -2377,6 +2464,224 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     };
   }
 
+  // Format YYYY-MM-DD FRED observation date into official BLS period string (e.g., "Oct 2026" or "3rd Qtr of 2026")
+  function formatBlsMonthPeriod(obsDate: string): string {
+    const [y, m] = obsDate.split("-").map((n) => parseInt(n, 10));
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    if (!y || !m || m < 1 || m > 12) return obsDate;
+    return `${months[m - 1]} ${y}`;
+  }
+
+  function formatBlsQuarterPeriod(obsDate: string): string {
+    const [y, m] = obsDate.split("-").map((n) => parseInt(n, 10));
+    if (!y || !m) return obsDate;
+    const q = m <= 3 ? "1st Qtr of" : m <= 6 ? "2nd Qtr of" : m <= 9 ? "3rd Qtr of" : "4th Qtr of";
+    return `${q} ${y}`;
+  }
+
+  function buildBlsRssXmlFromIndicators(indicators: any[], pubDate: string): string {
+    const esc = (s: string) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const blocks = indicators
+      .map((ind) => {
+        const histParam = ind.seriesId
+          ? `https://data.bls.gov/pdq/SurveyOutputServlet?data_tool=latest_numbers&amp;series_id=${encodeURIComponent(ind.seriesId)}`
+          : "https://data.bls.gov/";
+        return `<p>${ind.name}:<br><strong><span title="${esc(ind.descriptionTitle || ind.name)}" class="data">${ind.print}</span></strong><br><a href="${esc(ind.url || "https://www.bls.gov/bls/")}">News Release</a><br><a href="${histParam}">Historical Data</a></p>`;
+      })
+      .join("\n");
+
+    return `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xml:base="https://www.bls.gov/feeds" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Major Economic Indicators Latest Numbers</title>
+    <link>https://www.bls.gov/bls/</link>
+    <description>Latest Numbers for Major Economic Indicators, U.S. Bureau of Labor Statistics (FRED Auto-Synced)</description>
+    <language>en</language>
+    <item>
+      <title>Major Economic Indicators Latest Numbers</title>
+      <link>https://www.bls.gov/bls/</link>
+      <description><![CDATA[${blocks}<p><strong>p</strong>- preliminary</p>]]></description>
+      <pubDate>${pubDate}</pubDate>
+      <dc:creator>U.S. Bureau of Labor Statistics / Federal Reserve FRED</dc:creator>
+    </item>
+  </channel>
+</rss>`;
+  }
+
+  async function buildLiveBlsFeedFromFred(force = false) {
+    const [cpi, unemp, payems, earnings, ppi, eci, prod, ir, iq] = await Promise.all([
+      fetchFredSeries("CPIAUCSL", force),
+      fetchFredSeries("UNRATE", force),
+      fetchFredSeries("PAYEMS", force),
+      fetchFredSeries("CES0500000003", force),
+      fetchFredSeries("PPIFIS", force),
+      fetchFredSeries("ECIWAG", force),
+      fetchFredSeries("OPHNFB", force),
+      fetchFredSeries("IR", force),
+      fetchFredSeries("IQ", force)
+    ]);
+
+    const availableCount = [cpi, unemp, payems, earnings, ppi, eci, prod, ir, iq].filter(Boolean).length;
+    if (availableCount < 4) return null;
+
+    const pctMom = (obs: { latest: number; previous: number; date: string } | null, fallbackVal: number, fallbackPeriod: string) => {
+      if (!obs || obs.previous === 0) return { val: fallbackVal, period: fallbackPeriod };
+      const val = Number((((obs.latest - obs.previous) / obs.previous) * 100).toFixed(1));
+      return { val, period: formatBlsMonthPeriod(obs.date) };
+    };
+
+    const fmtSignedPct = (val: number) => `${val >= 0 ? "+" : ""}${val.toFixed(1)}%`;
+
+    const cpiStat = pctMom(cpi, 0.4, "Oct 2026");
+    const unempVal = unemp ? Number(unemp.latest.toFixed(1)) : 4.1;
+    const unempPeriod = unemp ? formatBlsMonthPeriod(unemp.date) : "Oct 2026";
+    const nfpValK = payems ? Math.round(payems.latest - payems.previous) : 165;
+    const nfpPeriod = payems ? formatBlsMonthPeriod(payems.date) : "Oct 2026";
+    const nfpJobsStr = `${nfpValK >= 0 ? "+" : "-"}${Math.abs(nfpValK * 1000).toLocaleString("en-US")}`;
+    const aheDelta = earnings ? Number((earnings.latest - earnings.previous).toFixed(2)) : 0.14;
+    const ahePeriod = earnings ? formatBlsMonthPeriod(earnings.date) : "Oct 2026";
+    const aheStr = `${aheDelta >= 0 ? "+" : "-"}$${Math.abs(aheDelta).toFixed(2)}`;
+    const ppiStat = pctMom(ppi, 0.3, "Oct 2026");
+
+    const eciVal = eci && eci.previous > 0 ? Number((((eci.latest - eci.previous) / eci.previous) * 100).toFixed(1)) : 0.8;
+    const eciPeriod = eci ? formatBlsQuarterPeriod(eci.date) : "3rd Qtr of 2026";
+    const prodVal = prod && prod.previous > 0 ? Number(((Math.pow(prod.latest / prod.previous, 4) - 1) * 100).toFixed(1)) : 3.6;
+    const prodPeriod = prod ? formatBlsQuarterPeriod(prod.date) : "3rd Qtr of 2026";
+    const irStat = pctMom(ir, 1.1, "Oct 2026");
+    const iqStat = pctMom(iq, 1.1, "Oct 2026");
+
+    const indicators = [
+      {
+        id: "cpi",
+        name: "Consumer Price Index (CPI)",
+        print: `${fmtSignedPct(cpiStat.val)}  in ${cpiStat.period}`,
+        period: cpiStat.period,
+        valueNum: cpiStat.val,
+        unit: "%",
+        seriesId: "CUSR0000SA0",
+        descriptionTitle: "All items, U.S. city average, all urban consumers, 1-month percent change, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/cpi.toc.htm"
+      },
+      {
+        id: "unemployment",
+        name: "Unemployment Rate",
+        print: `${unempVal.toFixed(1)}%  in ${unempPeriod}`,
+        period: unempPeriod,
+        valueNum: unempVal,
+        unit: "%",
+        seriesId: "LNS14000000",
+        descriptionTitle: "In percent, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/empsit.toc.htm"
+      },
+      {
+        id: "nfp",
+        name: "Payroll Employment",
+        print: `${nfpJobsStr}  in ${nfpPeriod}`,
+        period: nfpPeriod,
+        valueNum: nfpValK,
+        unit: "k",
+        seriesId: "CES0000000001",
+        descriptionTitle: "Number of jobs, 1-month net change, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/empsit.toc.htm"
+      },
+      {
+        id: "earnings",
+        name: "Average Hourly Earnings",
+        print: `${aheStr}  in ${ahePeriod}`,
+        period: ahePeriod,
+        valueNum: aheDelta,
+        unit: "$",
+        seriesId: "CES0500000003",
+        descriptionTitle: "For all employees, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/empsit.toc.htm"
+      },
+      {
+        id: "ppi",
+        name: "Producer Price Index - Final Demand",
+        print: `${fmtSignedPct(ppiStat.val)}  in ${ppiStat.period}`,
+        period: ppiStat.period,
+        valueNum: ppiStat.val,
+        unit: "%",
+        seriesId: "WPSFD4",
+        descriptionTitle: "Final Demand, 1-month percent change, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/ppi.toc.htm"
+      },
+      {
+        id: "eci",
+        name: "Employment Cost Index (ECI)",
+        print: `${fmtSignedPct(eciVal)}  in ${eciPeriod}`,
+        period: eciPeriod,
+        valueNum: eciVal,
+        unit: "%",
+        seriesId: "CIS1010000000000Q",
+        descriptionTitle: "Compensation, all civilian workers, quarterly percent change, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/eci.toc.htm"
+      },
+      {
+        id: "productivity",
+        name: "Productivity",
+        print: `${fmtSignedPct(prodVal)}  in ${prodPeriod}`,
+        period: prodPeriod,
+        valueNum: prodVal,
+        unit: "%",
+        seriesId: "PRS85006092",
+        descriptionTitle: "Output per hour, nonfarm business, percent change from previous quarter at annual rate, seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/prod2.toc.htm"
+      },
+      {
+        id: "import_prices",
+        name: "U.S. Import Price Index",
+        print: `${fmtSignedPct(irStat.val)}  in ${irStat.period}`,
+        period: irStat.period,
+        valueNum: irStat.val,
+        unit: "%",
+        seriesId: "EIUIR",
+        descriptionTitle: "All imports, 1-month percent change, not seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/ximpim.toc.htm"
+      },
+      {
+        id: "export_prices",
+        name: "U.S. Export Price Index",
+        print: `${fmtSignedPct(iqStat.val)}  in ${iqStat.period}`,
+        period: iqStat.period,
+        valueNum: iqStat.val,
+        unit: "%",
+        seriesId: "EIUIQ",
+        descriptionTitle: "All exports, 1-month percent change, not seasonally adjusted",
+        isPreliminary: false,
+        url: "https://www.bls.gov/news.release/ximpim.toc.htm"
+      }
+    ];
+
+    const pubDate = new Date().toUTCString();
+    const rawXml = buildBlsRssXmlFromIndicators(indicators, pubDate);
+    return {
+      success: true,
+      source: "Official BLS / Federal Reserve (FRED) Live Stream",
+      channel: "Major Economic Indicators Latest Numbers",
+      link: "https://fred.stlouisfed.org/",
+      pubDate,
+      fetchedAt: new Date().toISOString(),
+      isCachedFallback: false,
+      rawXml,
+      indicators
+    };
+  }
+
   app.get("/api/bls-latest-feed", async (req, res) => {
     const force = req.query.force === "true";
     if (!force && blsFeedCache && Date.now() - blsFeedCache.ts < 300_000) {
@@ -2391,7 +2696,7 @@ Write a high-conviction 4-section executive dispatch in Markdown:
     for (const feedUrl of feedUrls) {
       try {
         const resp = await fetch(feedUrl, {
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(3000),
           headers: {
             "User-Agent": "Mozilla/5.0 (compatible; TheIntelMacroTerminal/1.0)",
             "Accept": "application/rss+xml, application/xml, text/xml"
@@ -2419,14 +2724,25 @@ Write a high-conviction 4-section executive dispatch in Markdown:
           }
         }
       } catch {
-        // Try next candidate URL or fall back cleanly
+        // BLS blocked or unavailable — auto-synthesize from live Federal Reserve FRED series below
       }
+    }
+
+    try {
+      const fredBlsPayload = await buildLiveBlsFeedFromFred(force);
+      if (fredBlsPayload) {
+        blsFeedCache = { ts: Date.now(), payload: fredBlsPayload };
+        return res.json(fredBlsPayload);
+      }
+    } catch {
+      // Fall through to verified snapshot with valid rawXml
     }
 
     const fallbackPayload = {
       ...BLS_FALLBACK_SNAPSHOT,
       fetchedAt: new Date().toISOString(),
-      isCachedFallback: true
+      isCachedFallback: true,
+      rawXml: buildBlsRssXmlFromIndicators(BLS_FALLBACK_SNAPSHOT.indicators, BLS_FALLBACK_SNAPSHOT.pubDate)
     };
     blsFeedCache = { ts: Date.now(), payload: fallbackPayload };
     return res.json(fallbackPayload);
@@ -2465,548 +2781,6 @@ Follow the core rule: "Never trade the economic number. Trade the change in expe
     }
   });
 
-  // =========================================================================
-  // KRONOS FINANCIAL FOUNDATION MODEL BRIDGE & MONTE CARLO TRAJECTORY API
-  // =========================================================================
-
-  // Endpoint: Ping Kronos Python Bridge Status
-  app.get("/api/kronos-bridge-status", async (req, res) => {
-    const endpoint = String(req.query.endpoint || "http://localhost:8000").replace(/\/$/, "");
-    const startTime = Date.now();
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2000);
-      const bridgeRes = await fetch(`${endpoint}/health`, {
-        signal: controller.signal,
-        headers: { "Content-Type": "application/json" }
-      });
-      clearTimeout(timeout);
-
-      if (bridgeRes.ok) {
-        const payload: any = await bridgeRes.json();
-        const latencyMs = Date.now() - startTime;
-        return res.json({
-          success: true,
-          status: "connected",
-          endpoint,
-          latencyMs,
-          model: payload.model_loaded || payload.name || "shiyu-coder/Kronos",
-          device: payload.device || "cpu",
-          torchAvailable: payload.torch_available ?? false,
-          serverDetails: payload
-        });
-      }
-    } catch {
-      // Python bridge not active or unreachable
-    }
-
-    return res.json({
-      success: false,
-      status: "offline",
-      endpoint,
-      latencyMs: 0,
-      model: "shiyu-coder/Kronos-small (Quant Monte Carlo Fallback Active)",
-      message: `Python Kronos Bridge at ${endpoint} is currently offline. Zero-latency institutional Monte Carlo diffusion engine active.`
-    });
-  });
-
-  function normalizeServerSymbol(asset: string): string {
-    const clean = String(asset || "XAUUSD").toUpperCase().replace(/[\s\/-]/g, "");
-    if (clean.includes("XAU") || clean.includes("GOLD")) return "XAUUSD";
-    if (clean.includes("US100") || clean.includes("NAS") || clean.includes("NQ") || clean.includes("NDX")) return "US100";
-    if (clean.includes("US30") || clean.includes("DOW") || clean.includes("DJI")) return "US30";
-    if (clean.includes("EUR")) return "EURUSD";
-    if (clean.includes("GBP")) return "GBPUSD";
-    if (clean.includes("JPY")) return "USDJPY";
-    if (clean.includes("BTC")) return "BTCUSD";
-    if (clean.includes("US02Y") || clean.includes("US2Y") || clean === "2Y") return "US02Y";
-    if (clean.includes("US10Y") || clean === "US10" || clean === "10Y") return "US10Y";
-    if (clean.includes("DXY") || clean === "USD" || clean.includes("DOLLAR")) return "DXY";
-    return clean || "XAUUSD";
-  }
-
-  // Helper: Server-side Quant Monte Carlo generator (identical distribution to Kronos Foundation Model)
-  function computeServerKronosForecast(params: {
-    asset: string;
-    currentPrice: number;
-    timeframe: string;
-    horizonBars: number;
-    macroBias: string;
-    surpriseDelta: number;
-    regime: string;
-    modelVariant?: string;
-  }) {
-    const { asset, currentPrice, timeframe, horizonBars, macroBias, surpriseDelta, regime } = params;
-    const normSym = normalizeServerSymbol(asset);
-
-    let annualVol = 0.16;
-    let pipUnit = 0.01;
-    if (normSym === "US02Y" || normSym === "US10Y") {
-      annualVol = 0.14;
-      pipUnit = 0.01;
-    } else if (normSym === "XAUUSD") {
-      annualVol = 0.18;
-      pipUnit = 0.1;
-    } else if (normSym === "US100") {
-      annualVol = 0.22;
-      pipUnit = 1.0;
-    } else if (normSym === "US30") {
-      annualVol = 0.15;
-      pipUnit = 1.0;
-    } else if (normSym === "EURUSD" || normSym === "GBPUSD") {
-      annualVol = 0.08;
-      pipUnit = 0.0001;
-    } else if (normSym === "USDJPY") {
-      annualVol = 0.10;
-      pipUnit = 0.01;
-    } else if (normSym === "DXY") {
-      annualVol = 0.07;
-      pipUnit = 0.01;
-    } else if (normSym === "BTCUSD") {
-      annualVol = 0.52;
-      pipUnit = 1.0;
-    }
-
-    const tfMult =
-      timeframe === "5m" ? 0.35 : timeframe === "15m" ? 0.6 : timeframe === "1h" ? 1.0 : timeframe === "4h" ? 1.8 : 3.0;
-    const regimeMult =
-      regime === "STAGFLATION" ? 1.45 : regime === "REFLATION" ? 1.25 : regime === "DEFLATION" ? 1.35 : 0.95;
-
-    const baseBarVolPct = (annualVol / Math.sqrt(252 * 6.5)) * tfMult;
-    const adjustedBarVol = currentPrice * baseBarVolPct * regimeMult;
-
-    let drift = 0;
-    if (macroBias === "Bullish" || macroBias === "Strongly Bullish") {
-      drift = adjustedBarVol * 0.22;
-    } else if (macroBias === "Bearish" || macroBias === "Strongly Bearish") {
-      drift = -adjustedBarVol * 0.22;
-    }
-    drift += adjustedBarVol * Math.max(-0.4, Math.min(0.4, (surpriseDelta || 0) * 0.05));
-
-    const NUM_PATHS = 500;
-    const paths: number[][] = [];
-    for (let p = 0; p < NUM_PATHS; p++) {
-      const path = [currentPrice];
-      let price = currentPrice;
-      for (let b = 1; b <= horizonBars; b++) {
-        const u1 = Math.random() || 1e-6;
-        const u2 = Math.random() || 1e-6;
-        const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
-        const fatTail = Math.abs(z) > 1.8 ? z * 1.25 : z;
-        price += drift + adjustedBarVol * fatTail;
-        price = Math.max(price, currentPrice * 0.3);
-        path.push(price);
-      }
-      paths.push(path);
-    }
-
-    const forecastPoints: any[] = [];
-    const now = Date.now();
-    const tfMinutes =
-      timeframe === "5m" ? 5 : timeframe === "15m" ? 15 : timeframe === "1h" ? 60 : timeframe === "4h" ? 240 : 1440;
-
-    for (let b = 0; b <= horizonBars; b++) {
-      const sorted = paths.map((p) => p[b]).sort((a, b) => a - b);
-      const p05 = sorted[Math.floor(NUM_PATHS * 0.05)];
-      const p10 = sorted[Math.floor(NUM_PATHS * 0.1)];
-      const p25 = sorted[Math.floor(NUM_PATHS * 0.25)];
-      const p50 = sorted[Math.floor(NUM_PATHS * 0.5)];
-      const p75 = sorted[Math.floor(NUM_PATHS * 0.75)];
-      const p90 = sorted[Math.floor(NUM_PATHS * 0.9)];
-      const p95 = sorted[Math.floor(NUM_PATHS * 0.95)];
-
-      const stepTime = new Date(now + b * tfMinutes * 60 * 1000);
-      const timeLabel =
-        b === 0
-          ? "Now"
-          : timeframe === "1D"
-          ? stepTime.toLocaleDateString("en-US", { month: "short", day: "numeric" })
-          : stepTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
-      forecastPoints.push({
-        step: b,
-        timeLabel,
-        p10: Number(p10.toFixed(4)),
-        p25: Number(p25.toFixed(4)),
-        p50: Number(p50.toFixed(4)),
-        p75: Number(p75.toFixed(4)),
-        p90: Number(p90.toFixed(4)),
-        upperExtreme: Number(p95.toFixed(4)),
-        lowerExtreme: Number(p05.toFixed(4)),
-        volatilityWidth: Number((p90 - p10).toFixed(4))
-      });
-    }
-
-    const sampleColors = ["#A78BFA", "#38BDF8", "#34D399", "#FBBF24", "#F472B6"];
-    const sampleLabels = ["Momentum Drift", "Mean Reversion", "Liquidity Sweep", "Volatility Surge", "Compression Bounce"];
-    const sampleIndices = [
-      Math.floor(NUM_PATHS * 0.18),
-      Math.floor(NUM_PATHS * 0.38),
-      Math.floor(NUM_PATHS * 0.5),
-      Math.floor(NUM_PATHS * 0.65),
-      Math.floor(NUM_PATHS * 0.88)
-    ];
-
-    const samplePaths = sampleIndices.map((idx, sIdx) => ({
-      id: `path_${sIdx}`,
-      label: sampleLabels[sIdx],
-      color: sampleColors[sIdx],
-      points: paths[idx].map((pt) => Number(pt.toFixed(4)))
-    }));
-
-    const finalP50 = forecastPoints[horizonBars].p50;
-    const expectedMovePct = Number((((finalP50 - currentPrice) / currentPrice) * 100).toFixed(2));
-    const initWidth = forecastPoints[1]?.volatilityWidth || adjustedBarVol;
-    const finalWidth = forecastPoints[horizonBars]?.volatilityWidth || adjustedBarVol * 3;
-    const volatilityExpansionRatio = Number((finalWidth / (initWidth * Math.sqrt(horizonBars))).toFixed(2));
-
-    let sweepCount = 0;
-    const initialThreshold = adjustedBarVol * 0.85;
-    for (let p = 0; p < NUM_PATHS; p++) {
-      const minEarly = Math.min(paths[p][1], paths[p][2]);
-      const maxEarly = Math.max(paths[p][1], paths[p][2]);
-      if (currentPrice - minEarly > initialThreshold || maxEarly - currentPrice > initialThreshold) {
-        sweepCount++;
-      }
-    }
-    const sweepProbabilityPct = Math.min(92, Math.max(38, Math.round((sweepCount / NUM_PATHS) * 100)));
-
-    const breakoutThreshold = adjustedBarVol * Math.sqrt(horizonBars) * 1.1;
-    const bullishCount = paths.filter((p) => p[horizonBars] > currentPrice + breakoutThreshold).length;
-    const bearishCount = paths.filter((p) => p[horizonBars] < currentPrice - breakoutThreshold).length;
-
-    const noiseThresholdPips = Number(((adjustedBarVol * 1.5) / pipUnit).toFixed(1));
-    const safeStopLoss =
-      macroBias === "Bearish"
-        ? Number((currentPrice + adjustedBarVol * 1.85).toFixed(4))
-        : Number((currentPrice - adjustedBarVol * 1.85).toFixed(4));
-
-    let regimeState: "COMPRESSION" | "EXPANSION" | "TREND_IGNITION" | "MEAN_REVERSION" = "EXPANSION";
-    if (volatilityExpansionRatio > 1.3) regimeState = "TREND_IGNITION";
-    else if (volatilityExpansionRatio < 0.85) regimeState = "COMPRESSION";
-    else if (Math.abs(expectedMovePct) < 0.25) regimeState = "MEAN_REVERSION";
-
-    return {
-      asset,
-      timeframe,
-      horizonBars,
-      currentPrice,
-      source: "INSTITUTIONAL_QUANT_ENSEMBLE",
-      modelVariant: params.modelVariant || "Kronos-small",
-      latencyMs: 12,
-      forecastPoints,
-      samplePaths,
-      metrics: {
-        expectedMovePct,
-        medianTargetPrice: finalP50,
-        p10FloorPrice: forecastPoints[horizonBars].p10,
-        p90CeilingPrice: forecastPoints[horizonBars].p90,
-        volatilityExpansionRatio,
-        sweepProbabilityPct,
-        bullishBreakoutProbPct: Math.round((bullishCount / NUM_PATHS) * 100),
-        bearishBreakoutProbPct: Math.round((bearishCount / NUM_PATHS) * 100),
-        noiseThresholdPips,
-        recommendedSafeStopLoss: safeStopLoss,
-        regimeVolatilityState: regimeState
-      },
-      macroContextSummary: `Kronos probabilistic trajectory ensemble conditioned on ${regime} regime with ${macroBias} policy alignment. Volatility dispersion expands by ${volatilityExpansionRatio}x across ${horizonBars} bars.`
-    };
-  }
-
-  // Endpoint: Kronos Probabilistic Trajectory Forecast
-  app.post("/api/kronos-forecast", async (req, res) => {
-    try {
-      const {
-        asset = "XAUUSD",
-        timeframe = "15m",
-        horizonBars = 24,
-        macroBias = "Neutral",
-        surpriseDelta = 0,
-        regime = "GOLDILOCKS",
-        bridgeEndpoint,
-        modelVariant = "Kronos-small",
-        apiKey
-      } = req.body;
-
-      const normAsset = normalizeServerSymbol(asset);
-      const defaultPriceForAsset = liveMarketQuotes[normAsset]?.price || liveMarketQuotes.XAUUSD.price;
-      const currentPrice = typeof req.body.currentPrice === "number" && req.body.currentPrice > 0 && req.body.currentPrice !== 2735.4
-        ? req.body.currentPrice
-        : defaultPriceForAsset;
-
-      // Check if Python bridge is specified and online
-      if (bridgeEndpoint && typeof bridgeEndpoint === "string" && bridgeEndpoint.trim()) {
-        try {
-          const endpoint = bridgeEndpoint.replace(/\/$/, "");
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 2600);
-
-          const bridgeRes = await fetch(`${endpoint}/predict`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
-            },
-            body: JSON.stringify({
-              asset,
-              current_price: currentPrice,
-              timeframe,
-              horizon_bars: horizonBars,
-              macro_bias: macroBias,
-              surprise_delta: surpriseDelta,
-              regime,
-              model_variant: modelVariant
-            }),
-            signal: controller.signal
-          });
-          clearTimeout(timeout);
-
-          if (bridgeRes.ok) {
-            const data: any = await bridgeRes.json();
-            const forecast = {
-              asset: data.asset || asset,
-              timeframe: data.timeframe || timeframe,
-              horizonBars: data.horizon_bars || horizonBars,
-              currentPrice: data.current_price || currentPrice,
-              source: "KRONOS_PYTHON_BRIDGE",
-              modelVariant: data.model_variant || modelVariant,
-              latencyMs: data.latency_ms || 24,
-              forecastPoints: (data.forecast_points || []).map((pt: any) => ({
-                step: pt.step,
-                timeLabel: pt.time_label,
-                p10: pt.p10,
-                p25: pt.p25,
-                p50: pt.p50,
-                p75: pt.p75,
-                p90: pt.p90,
-                upperExtreme: pt.upper_extreme,
-                lowerExtreme: pt.lower_extreme,
-                volatilityWidth: pt.volatility_width
-              })),
-              samplePaths: (data.sample_paths || []).map((sp: any) => ({
-                id: sp.id,
-                label: sp.label,
-                color: sp.color,
-                points: sp.points
-              })),
-              metrics: {
-                expectedMovePct: data.metrics?.expected_move_pct ?? 0,
-                medianTargetPrice: data.metrics?.median_target_price ?? currentPrice,
-                p10FloorPrice: data.metrics?.p10_floor_price ?? currentPrice,
-                p90CeilingPrice: data.metrics?.p90_ceiling_price ?? currentPrice,
-                volatilityExpansionRatio: data.metrics?.volatility_expansion_ratio ?? 1,
-                sweepProbabilityPct: data.metrics?.sweep_probability_pct ?? 50,
-                bullishBreakoutProbPct: data.metrics?.bullish_breakout_prob_pct ?? 30,
-                bearishBreakoutProbPct: data.metrics?.bearish_breakout_prob_pct ?? 30,
-                noiseThresholdPips: data.metrics?.noise_threshold_pips ?? 15,
-                recommendedSafeStopLoss: data.metrics?.recommended_safe_stop_loss ?? currentPrice * 0.99,
-                regimeVolatilityState: data.metrics?.regime_volatility_state || "EXPANSION"
-              },
-              macroContextSummary: data.macro_context_summary || "Python Kronos Bridge trajectory generated."
-            };
-
-            return res.json({ success: true, forecast, bridgeUsed: true });
-          }
-        } catch (bridgeErr) {
-          console.warn("[Kronos Route] Python bridge fetch failed; executing server quant engine fallback:", bridgeErr);
-        }
-      }
-
-      // High-performance institutional server fallback
-      const forecast = computeServerKronosForecast({
-        asset,
-        currentPrice: Number(currentPrice),
-        timeframe,
-        horizonBars: Number(horizonBars),
-        macroBias,
-        surpriseDelta: Number(surpriseDelta),
-        regime,
-        modelVariant
-      });
-
-      return res.json({ success: true, forecast, bridgeUsed: false });
-    } catch (err: any) {
-      console.error("[Kronos Route Error]", err);
-      return res.status(500).json({ error: err.message || "Failed to generate Kronos forecast." });
-    }
-  });
-
-  // Endpoint: Kronos Pre-Trade Stop Loss and Noise Auditor
-  app.post("/api/kronos-audit-risk", async (req, res) => {
-    try {
-      const {
-        asset = "XAUUSD",
-        direction = "Buy",
-        timeframe = "15m",
-        macroBias = "Neutral",
-        bridgeEndpoint
-      } = req.body;
-
-      const normAsset = normalizeServerSymbol(asset);
-      const defaultPriceForAsset = liveMarketQuotes[normAsset]?.price || liveMarketQuotes.XAUUSD.price;
-      const entryPrice = typeof req.body.entryPrice === "number" && req.body.entryPrice > 0 && req.body.entryPrice !== 2735.0
-        ? req.body.entryPrice
-        : defaultPriceForAsset;
-      const isFxMajor = normAsset === "EURUSD" || normAsset === "GBPUSD";
-      const isYieldOrJpy = normAsset === "USDJPY" || normAsset === "US02Y" || normAsset === "US10Y";
-      const fallbackDigits = isFxMajor ? 5 : isYieldOrJpy ? 3 : 2;
-      const stopLoss = typeof req.body.stopLoss === "number" && req.body.stopLoss > 0 && Math.abs(req.body.stopLoss - 2728.0) > 1
-        ? req.body.stopLoss
-        : (direction === "Buy" ? Number((entryPrice * 0.996).toFixed(fallbackDigits)) : Number((entryPrice * 1.004).toFixed(fallbackDigits)));
-      const takeProfit = typeof req.body.takeProfit === "number" && req.body.takeProfit > 0 && Math.abs(req.body.takeProfit - 2755.0) > 1
-        ? req.body.takeProfit
-        : (direction === "Buy" ? Number((entryPrice * 1.015).toFixed(fallbackDigits)) : Number((entryPrice * 0.985).toFixed(fallbackDigits)));
-
-      // Bridge delegation if active
-      if (bridgeEndpoint && typeof bridgeEndpoint === "string" && bridgeEndpoint.trim()) {
-        try {
-          const endpoint = bridgeEndpoint.replace(/\/$/, "");
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 2000);
-          const bridgeRes = await fetch(`${endpoint}/audit-risk`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              asset,
-              direction,
-              entry_price: entryPrice,
-              stop_loss: stopLoss,
-              take_profit: takeProfit,
-              timeframe,
-              macro_bias: macroBias
-            }),
-            signal: controller.signal
-          });
-          clearTimeout(timeout);
-
-          if (bridgeRes.ok) {
-            const data: any = await bridgeRes.json();
-            return res.json({
-              success: true,
-              audit: {
-                asset: data.asset,
-                direction: data.direction,
-                entryPrice: data.entry_price,
-                stopLoss: data.stop_loss,
-                takeProfit: data.take_profit,
-                timeframe: data.timeframe,
-                isStopInsideNoise: data.is_stop_inside_noise,
-                noiseBand: {
-                  upper: data.noise_band?.upper,
-                  lower: data.noise_band?.lower,
-                  bufferPips: data.noise_band?.buffer_pips
-                },
-                sweepRiskPercent: data.sweep_risk_percent,
-                recommendedSafeStopLoss: data.recommended_safe_stop_loss,
-                suggestedTpDistancePips: data.suggested_tp_distance_pips,
-                realizedRiskReward: data.realized_risk_reward,
-                verdict: data.verdict,
-                auditSummary: data.audit_summary,
-                actionableGuidance: data.actionable_guidance
-              }
-            });
-          }
-        } catch {
-          // Fall through to server-side risk auditor
-        }
-      }
-
-      // Server-side audit calculation
-      const isBuy = direction === "Buy";
-      const pipUnit =
-        normAsset === "XAUUSD"
-          ? 0.1
-          : normAsset === "US100" || normAsset === "US30" || normAsset === "BTCUSD"
-          ? 1.0
-          : normAsset === "EURUSD" || normAsset === "GBPUSD"
-          ? 0.0001
-          : 0.01;
-
-      const slDist = Math.abs(entryPrice - stopLoss);
-      const tpDist = Math.abs(takeProfit - entryPrice);
-      const noiseRate =
-        normAsset === "BTCUSD"
-          ? 0.012
-          : normAsset === "US02Y" || normAsset === "US10Y"
-          ? 0.008
-          : normAsset === "XAUUSD"
-          ? 0.004
-          : normAsset === "US100"
-          ? 0.005
-          : normAsset === "US30"
-          ? 0.0035
-          : normAsset === "USDJPY"
-          ? 0.003
-          : normAsset === "DXY"
-          ? 0.002
-          : 0.0025;
-      const noisePrice = entryPrice * noiseRate;
-      const noisePips = Number((noisePrice / pipUnit).toFixed(1));
-
-      const noiseUpper = entryPrice + noisePrice;
-      const noiseLower = entryPrice - noisePrice;
-      const isStopInsideNoise = isBuy ? stopLoss >= noiseLower : stopLoss <= noiseUpper;
-
-      const sweepRiskPercent = isStopInsideNoise
-        ? Math.min(88, Math.round(65 + (1 - slDist / Math.max(1e-4, noisePrice)) * 25))
-        : Math.max(18, Math.round(35 - (slDist / Math.max(1e-4, noisePrice)) * 10));
-
-      const safeBuffer = noisePrice * 1.35;
-      const digits = isFxMajor ? 5 : isYieldOrJpy ? 3 : 2;
-      const recommendedSafeStopLoss = isBuy
-        ? Number((entryPrice - safeBuffer).toFixed(digits))
-        : Number((entryPrice + safeBuffer).toFixed(digits));
-
-      const suggestedTpDistancePips = Number(((safeBuffer * 2.2) / pipUnit).toFixed(1));
-      const realizedRiskReward = Number((tpDist / Math.max(1e-4, slDist)).toFixed(2));
-
-      let verdict: "OPTIMAL" | "HIGH_SWEEP_RISK" | "STOP_TOO_TIGHT" | "ASYMMETRY_NEGATIVE" = "OPTIMAL";
-      if (isStopInsideNoise && sweepRiskPercent > 70) verdict = "HIGH_SWEEP_RISK";
-      else if (slDist < noisePrice * 0.5) verdict = "STOP_TOO_TIGHT";
-      else if (realizedRiskReward < 1.2) verdict = "ASYMMETRY_NEGATIVE";
-
-      let auditSummary = "";
-      let actionableGuidance = "";
-
-      if (verdict === "HIGH_SWEEP_RISK" || verdict === "STOP_TOO_TIGHT") {
-        auditSummary = `⚠️ Elevated Liquidity Sweep Risk: Your ${Number((slDist / pipUnit).toFixed(1))} pip stop is inside the Monte Carlo noise envelope (${noisePips} pips).`;
-        actionableGuidance = `Widen stop loss to ${recommendedSafeStopLoss} (beyond noise boundary) and resize lots to hold intended account risk.`;
-      } else if (verdict === "ASYMMETRY_NEGATIVE") {
-        auditSummary = `Sub-Optimal Reward Asymmetry: 1:${realizedRiskReward} risk-reward falls below 1:1.8 institutional threshold.`;
-        actionableGuidance = `Extend profit target or wait for a higher-confluence discount pullback.`;
-      } else {
-        auditSummary = `Institutional Edge Confirmed: Stop loss sits outside noise sweep boundary with ${100 - sweepRiskPercent}% statistical survival probability.`;
-        actionableGuidance = `Trade setup passed. Execute in alignment with risk limits.`;
-      }
-
-      return res.json({
-        success: true,
-        audit: {
-          asset,
-          direction,
-          entryPrice,
-          stopLoss,
-          takeProfit,
-          timeframe,
-          isStopInsideNoise,
-          noiseBand: {
-            upper: Number(noiseUpper.toFixed(digits)),
-            lower: Number(noiseLower.toFixed(digits)),
-            bufferPips: noisePips
-          },
-          sweepRiskPercent,
-          recommendedSafeStopLoss,
-          suggestedTpDistancePips,
-          realizedRiskReward,
-          verdict,
-          auditSummary,
-          actionableGuidance
-        }
-      });
-    } catch (err: any) {
-      return res.status(500).json({ error: err.message || "Failed to audit trade risk." });
-    }
-  });
   app.all("/api/*", (req, res) => {
     res.status(404).json({
       error: `API Route Not Found: Unhandled endpoint "${req.method} ${req.path}". If you are running locally or in development, verify that your backend server is fully started and matching the exact route, or restart your connection.`
@@ -3021,6 +2795,7 @@ export async function startServer() {
 
   // Serve Vite Frontend (initialize concurrently so HTTP port binds immediately for fast startup readiness)
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     let viteServer: any = null;
     const viteInitPromise = createViteServer({
       server: {
@@ -3091,7 +2866,21 @@ export async function startServer() {
   });
 }
 
-if (!process.env.VERCEL && process.env.VITEST !== "true") {
+const entryArg =
+  typeof process !== "undefined" && process.argv?.[1]
+    ? path.basename(process.argv[1])
+    : "";
+const isDirectServerRun =
+  (entryArg === "server.ts" || entryArg === "server.js") &&
+  !import.meta.url.endsWith("_server.mjs");
+
+if (
+  isDirectServerRun &&
+  !process.env.VERCEL &&
+  !process.env.VERCEL_ENV &&
+  !process.env.AWS_LAMBDA_FUNCTION_NAME &&
+  process.env.VITEST !== "true"
+) {
   startServer().catch((err) => {
     console.error("Failed to start server:", err);
   });

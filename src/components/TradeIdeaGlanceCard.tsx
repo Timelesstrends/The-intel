@@ -20,10 +20,7 @@ import {
   Activity,
   RefreshCw
 } from 'lucide-react';
-import { KronosRiskAuditor } from './KronosRiskAuditorModal';
-import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
 import { MacroAiTradeAuditorModal } from './macro/MacroAiTradeAuditorModal';
-import { getAssetBasePrice } from '../lib/kronosService';
 import { 
   getLiveMarketQuote,
   refreshMarketQuotes,
@@ -229,7 +226,7 @@ export function resolveDynamicIdea(base: TradeIdeaSetup, live?: LiveMarketContex
         structuralPattern: 'Sweep & rejection of Buy-Side Liquidity (BSL) at session highs followed by a bearish Market Structure Shift (MSS) and Premium Bearish FVG retest below VWAP.',
         invalidationContext: 'Sustained 15m/1h candle acceptance back above the bearish MSS swing high / BSL pool and weakening DXY (< -0.2%) invalidates the short thesis.',
         targetObjective: 'Bearish expansion toward resting Sell-Side Liquidity (SSL) lows and institutional discount demand order blocks.',
-        timingAndRisk: 'NY session / post-catalyst repricing | Max 0.75% Equity with stop anchored outside 15m Kronos noise band.',
+        timingAndRisk: 'NY session / post-catalyst repricing | Max 0.75% Equity with stop anchored outside 15m ATR noise band.',
         psychologicalDirective: 'Do not catch falling knives or fight USD strength: align with the active Macro Terminal Sell bias until yields/DXY reverse.'
       };
     }
@@ -498,10 +495,7 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 }) => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NASDAQ');
   const [isCollapsed, setIsCollapsed] = useState<boolean>(defaultCollapsed);
-  const [isAuditorOpen, setIsAuditorOpen] = useState<boolean>(false);
   const [isMacroAiAuditOpen, setIsMacroAiAuditOpen] = useState<boolean>(false);
-  const [safeStopLoss, setSafeStopLoss] = useState<number | null>(null);
-  const [showKronosFan, setShowKronosFan] = useState<boolean>(false);
   const [quotesTick, setQuotesTick] = useState<number>(0);
   const [isEditingPrice, setIsEditingPrice] = useState<boolean>(false);
   const [customInputPrice, setCustomInputPrice] = useState<string>('');
@@ -548,11 +542,10 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
 
   const handleLogClick = () => {
     if (onLogTrade && currentIdea.direction !== 'Wait') {
-      const kronosNote = safeStopLoss ? ` | [Kronos SL: ${safeStopLoss} verified outside noise]` : '';
       onLogTrade({
         asset: currentIdea.displayName,
         direction: currentIdea.direction,
-        notes: `Context Edge: ${currentIdea.headlineThesis} | Pattern: ${currentIdea.structuralPattern} | Invalidation: ${currentIdea.invalidationContext}${kronosNote}`,
+        notes: `Context Edge: ${currentIdea.headlineThesis} | Pattern: ${currentIdea.structuralPattern} | Invalidation: ${currentIdea.invalidationContext}`,
         riskReward: '1:2.5'
       });
     }
@@ -971,22 +964,6 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
               </div>
             )}
 
-            {currentIdea.direction !== 'Wait' && (
-              <button
-                type="button"
-                onClick={() => setIsAuditorOpen(true)}
-                className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
-                  safeStopLoss
-                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                    : 'bg-indigo-950/40 hover:bg-indigo-950/70 border-indigo-700/60 text-indigo-300'
-                }`}
-                title="Run Kronos 500 Monte Carlo liquidity sweep & noise audit"
-              >
-                <Shield className="w-3.5 h-3.5 text-indigo-400" />
-                <span>{safeStopLoss ? `Safe SL: ${safeStopLoss}` : 'Kronos Noise Audit'}</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setIsMacroAiAuditOpen(true)}
@@ -995,20 +972,6 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             >
               <Sparkles className="w-3.5 h-3.5 text-sky-400" />
               <span>AI Thesis Audit</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowKronosFan((prev) => !prev)}
-              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
-                showKronosFan
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-sm'
-                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-300 hover:text-white'
-              }`}
-              title="Toggle Kronos Neural Trajectory Fan Chart for this asset"
-            >
-              <Activity className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{showKronosFan ? 'Hide Kronos Fan' : 'Kronos Fan Chart'}</span>
             </button>
 
             {onOpenCheatSheet && (
@@ -1034,64 +997,9 @@ export const TradeIdeaGlanceCard: React.FC<TradeIdeaGlanceCardProps> = ({
             </button>
           )}
         </div>
-
-            {/* Expandable Kronos Neural Trajectory Fan Chart */}
-            {showKronosFan && (
-              <div className="pt-3 border-t border-white/10 space-y-2 animate-fade-in">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <span className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wide flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    Kronos Probabilistic K-Line Fan ({currentIdea.displayName})
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-400">
-                    P10–P90 Cones • Microstructure Noise • Regime Calibration
-                  </span>
-                </div>
-                <KronosTrajectoryCanvas
-                  asset={currentIdea.symbol}
-                  currentPrice={currentQuote.price}
-                  macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : currentIdea.direction === 'Sell' ? 'Bearish' : 'Neutral'}
-                  regime={liveContext?.activeRegime || 'REFLATION'}
-                  compact={true}
-                  onSelectSafeStopLoss={(safeSl) => {
-                    setSafeStopLoss(safeSl);
-                  }}
-                />
-              </div>
-            )}
           </div>
         </>
       )}
-
-      {/* Kronos Pre-Trade Stop Loss & Noise Auditor Modal */}
-      {isAuditorOpen && (() => {
-        const auditDigits = currentIdea.symbol.includes('EUR') || currentIdea.symbol.includes('GBP') ? 4 : 2;
-        return (
-          <KronosRiskAuditor
-            asset={currentIdea.symbol}
-            direction={currentIdea.direction === 'Sell' ? 'Sell' : 'Buy'}
-            entryPrice={currentQuote.price}
-            stopLoss={
-              safeStopLoss ||
-              (currentIdea.direction === 'Sell'
-                ? Number((currentQuote.price * 1.004).toFixed(auditDigits))
-                : Number((currentQuote.price * 0.996).toFixed(auditDigits)))
-            }
-            takeProfit={
-              currentIdea.direction === 'Sell'
-                ? Number((currentQuote.price * 0.985).toFixed(auditDigits))
-                : Number((currentQuote.price * 1.015).toFixed(auditDigits))
-            }
-            timeframe="15m"
-            macroBias={currentIdea.direction === 'Buy' ? 'Bullish' : 'Bearish'}
-            onApplySafeStop={(safeSl) => {
-              setSafeStopLoss(safeSl);
-              setIsAuditorOpen(false);
-            }}
-            onClose={() => setIsAuditorOpen(false)}
-          />
-        );
-      })()}
 
       {/* AI Macro Thesis Auditor Modal */}
       {isMacroAiAuditOpen && (

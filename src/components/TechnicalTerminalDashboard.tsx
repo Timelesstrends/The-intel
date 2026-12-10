@@ -23,10 +23,7 @@ import {
   DollarSign
 } from 'lucide-react';
 import * as d3 from 'd3';
-import { KronosTrajectoryCanvas } from './KronosTrajectoryCanvas';
-import { KronosRiskAuditor } from './KronosRiskAuditorModal';
 import {
-  getLiveAssetPrice,
   getLiveMarketQuote,
   getAllMarketQuotes,
   refreshMarketQuotes,
@@ -36,7 +33,6 @@ import {
   MarketQuote,
   MarketQuotesMap
 } from '../lib/marketPriceService';
-import { auditTradeRiskWithKronos, KronosRiskAuditResult } from '../lib/kronosService';
 import { TradingViewWidget } from './TradingViewWidget';
 import {
   analyzeDailyMarketStructure,
@@ -58,7 +54,7 @@ import {
   SharedMacroState
 } from '../lib/macroBiasStore';
 
-export type TechnicalTab = 'chart' | 'kronos' | 'liquidity' | 'auditor' | 'sizer' | 'tape';
+export type TechnicalTab = 'chart' | 'liquidity' | 'auditor' | 'sizer' | 'tape';
 
 interface TechnicalTerminalDashboardProps {
   onLogTrade?: (payload: {
@@ -91,8 +87,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 0.01,
       dollarPerPipPerLot: 10,
       defaultSlDist: 0.08,
-      intradayVolPct: 0.005,
-      kronosConeVolRate: 0.003
+      intradayVolPct: 0.005
     };
   }
   if (clean.includes('EUR') || clean.includes('GBP')) {
@@ -102,8 +97,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 0.0001,
       dollarPerPipPerLot: 10,
       defaultSlDist: 0.0035,
-      intradayVolPct: 0.001,
-      kronosConeVolRate: 0.001
+      intradayVolPct: 0.001
     };
   }
   if (clean.includes('JPY')) {
@@ -114,8 +108,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 0.01,
       dollarPerPipPerLot: Number((1000 / safeSpot).toFixed(2)),
       defaultSlDist: 0.65,
-      intradayVolPct: 0.002,
-      kronosConeVolRate: 0.0014
+      intradayVolPct: 0.002
     };
   }
   if (clean.includes('DXY') || clean === 'USD' || clean.includes('DOLLAR')) {
@@ -125,8 +118,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 0.01,
       dollarPerPipPerLot: 10,
       defaultSlDist: 0.45,
-      intradayVolPct: 0.0012,
-      kronosConeVolRate: 0.001
+      intradayVolPct: 0.0012
     };
   }
   if (clean.includes('XAU') || clean.includes('GOLD')) {
@@ -136,8 +128,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 0.1,
       dollarPerPipPerLot: 10,
       defaultSlDist: 16.5,
-      intradayVolPct: 0.002,
-      kronosConeVolRate: 0.0018
+      intradayVolPct: 0.002
     };
   }
   if (clean.includes('US100') || clean.includes('NAS') || clean.includes('NQ') || clean.includes('NDX')) {
@@ -147,8 +138,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 1.0,
       dollarPerPipPerLot: 20,
       defaultSlDist: 120,
-      intradayVolPct: 0.003,
-      kronosConeVolRate: 0.0022
+      intradayVolPct: 0.003
     };
   }
   if (clean.includes('US30') || clean.includes('DOW') || clean.includes('DJI')) {
@@ -158,8 +148,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 1.0,
       dollarPerPipPerLot: 5,
       defaultSlDist: 180,
-      intradayVolPct: 0.0022,
-      kronosConeVolRate: 0.0016
+      intradayVolPct: 0.0022
     };
   }
   if (clean.includes('BTC')) {
@@ -169,8 +158,7 @@ function getAssetSpec(asset: string, spotPrice = 100) {
       pipUnit: 1.0,
       dollarPerPipPerLot: 1,
       defaultSlDist: 950,
-      intradayVolPct: 0.006,
-      kronosConeVolRate: 0.012
+      intradayVolPct: 0.006
     };
   }
   return {
@@ -179,8 +167,63 @@ function getAssetSpec(asset: string, spotPrice = 100) {
     pipUnit: 1.0,
     dollarPerPipPerLot: 10,
     defaultSlDist: Math.max(1, spotPrice * 0.004),
-    intradayVolPct: 0.002,
-    kronosConeVolRate: 0.0015
+    intradayVolPct: 0.002
+  };
+}
+
+interface AtrRiskAuditResult {
+  isStopInsideNoise: boolean;
+  sweepRiskPercent: number;
+  realizedRiskReward: number;
+  noiseBand: {
+    lower: number;
+    upper: number;
+    bufferPips: number;
+  };
+  recommendedSafeStopLoss: number;
+}
+
+function computeAtrRiskAudit(params: {
+  asset: string;
+  direction: 'Buy' | 'Sell';
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+}): AtrRiskAuditResult {
+  const { asset, direction, entryPrice, stopLoss, takeProfit } = params;
+  const spec = getAssetSpec(asset, entryPrice);
+  const decimals = spec.decimals;
+  const pipUnit = spec.pipUnit;
+  const atrBuffer = Math.max(pipUnit * 2, entryPrice * spec.intradayVolPct * 1.35);
+  const lower = Number((entryPrice - atrBuffer).toFixed(decimals));
+  const upper = Number((entryPrice + atrBuffer).toFixed(decimals));
+  const bufferPips = Number((atrBuffer / pipUnit).toFixed(1));
+
+  const stopDist = Math.abs(entryPrice - stopLoss);
+  const tpDist = Math.abs(takeProfit - entryPrice);
+  const realizedRiskReward = stopDist > 0 ? Number((tpDist / stopDist).toFixed(2)) : 0;
+
+  const isStopInsideNoise = stopDist < atrBuffer;
+  const ratio = atrBuffer > 0 ? stopDist / atrBuffer : 1;
+  const sweepRiskPercent = isStopInsideNoise
+    ? Math.min(92, Math.max(45, Math.round((1 - ratio * 0.5) * 100)))
+    : Math.max(8, Math.min(35, Math.round(35 / Math.max(1, ratio))));
+
+  const recommendedSafeStopLoss =
+    direction === 'Buy'
+      ? Number((entryPrice - atrBuffer * 1.15).toFixed(decimals))
+      : Number((entryPrice + atrBuffer * 1.15).toFixed(decimals));
+
+  return {
+    isStopInsideNoise,
+    sweepRiskPercent,
+    realizedRiskReward,
+    noiseBand: {
+      lower,
+      upper,
+      bufferPips
+    },
+    recommendedSafeStopLoss
   };
 }
 
@@ -192,7 +235,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   const [activeTab, setActiveTab] = useState<TechnicalTab>('chart');
   const [selectedAsset, setSelectedAsset] = useState<string>('XAUUSD');
   const [timeframe, setTimeframe] = useState<'5m' | '15m' | '1h' | '4h' | '1D'>('15m');
-  const [chartEngine, setChartEngine] = useState<'tradingview' | 'kronos_d3'>('tradingview');
+  const [chartEngine, setChartEngine] = useState<'tradingview' | 'structure_d3'>('tradingview');
 
   // Quotes reactivity
   const [quotes, setQuotes] = useState<MarketQuotesMap>(getAllMarketQuotes());
@@ -204,8 +247,6 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   const [showVwap, setShowVwap] = useState<boolean>(true);
   const [showFvg, setShowFvg] = useState<boolean>(true);
   const [showLiquidityLevels, setShowLiquidityLevels] = useState<boolean>(true);
-  const [showNoiseBands, setShowNoiseBands] = useState<boolean>(true);
-  const [showKronosCone, setShowKronosCone] = useState<boolean>(true);
 
   // Position Sizer State (linked dynamically to Trading Plan & realized journal equity)
   const initialPlanRisk = useMemo(() => resolvePlanLinkedRiskSettings(), []);
@@ -220,7 +261,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   const [ohlcvSourceLabel, setOhlcvSourceLabel] = useState<string>('Baseline Structure');
   const [ohlcvRefreshKey, setOhlcvRefreshKey] = useState<number>(0);
 
-  // Shared Macro Bias reactivity (Synchronizes Radar/Events -> Charts/Kronos)
+  // Shared Macro Bias reactivity (Synchronizes Radar/Events -> Charts)
   const [sharedMacro, setSharedMacro] = useState<SharedMacroState>(() => getSharedMacroState());
   const [isManualDirectionOverride, setIsManualDirectionOverride] = useState<boolean>(false);
 
@@ -250,9 +291,6 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
   const [auditEntry, setAuditEntry] = useState<number>(0);
   const [auditSl, setAuditSl] = useState<number>(0);
   const [auditTp, setAuditTp] = useState<number>(0);
-  const [auditResult, setAuditResult] = useState<KronosRiskAuditResult | null>(null);
-  const [isAuditing, setIsAuditing] = useState<boolean>(false);
-  const [isAuditorModalOpen, setIsAuditorModalOpen] = useState<boolean>(false);
 
   // SVG Chart ref
   const chartSvgRef = useRef<SVGSVGElement | null>(null);
@@ -315,37 +353,21 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     setAuditTp(initialTp);
   }, [selectedAsset, currentQuote.price, tradeDirection]);
 
-  // Run audit calculation whenever entry/sl/tp change
-  useEffect(() => {
-    let active = true;
-    const runAudit = async () => {
-      if (auditEntry <= 0 || auditSl <= 0 || auditTp <= 0) return;
-      setIsAuditing(true);
-      try {
-        const res = await auditTradeRiskWithKronos({
-          asset: selectedAsset,
-          direction: tradeDirection,
-          entryPrice: auditEntry,
-          stopLoss: auditSl,
-          takeProfit: auditTp,
-          timeframe
-        });
-        if (active) setAuditResult(res);
-      } catch (err) {
-        console.error('Audit failed:', err);
-      } finally {
-        if (active) setIsAuditing(false);
-      }
-    };
-    runAudit();
-    return () => {
-      active = false;
-    };
-  }, [selectedAsset, tradeDirection, auditEntry, auditSl, auditTp, timeframe]);
+  // Run synchronous ATR noise audit whenever entry/sl/tp change
+  const auditResult = useMemo<AtrRiskAuditResult | null>(() => {
+    if (auditEntry <= 0 || auditSl <= 0 || auditTp <= 0) return null;
+    return computeAtrRiskAudit({
+      asset: selectedAsset,
+      direction: tradeDirection,
+      entryPrice: auditEntry,
+      stopLoss: auditSl,
+      takeProfit: auditTp
+    });
+  }, [selectedAsset, tradeDirection, auditEntry, auditSl, auditTp]);
 
   // ResizeObserver for chart container
   useEffect(() => {
-    if (chartEngine !== 'kronos_d3' || !chartContainerRef.current) return;
+    if (chartEngine !== 'structure_d3' || !chartContainerRef.current) return;
     const updateWidth = () => {
       if (chartContainerRef.current) {
         const w = chartContainerRef.current.clientWidth;
@@ -399,27 +421,27 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     };
   }, [selectedAsset, timeframe, ohlcvRefreshKey]);
 
-  // Dynamic state variable for the Kronos overlay data feed matching the selected asset pair
-  const [kronosChartFeed, setKronosChartFeed] = useState<DailyMarketStructure>(() => {
+  // Dynamic state variable for the market structure overlay data feed matching the selected asset pair
+  const [structureChartFeed, setStructureChartFeed] = useState<DailyMarketStructure>(() => {
     return analyzeDailyMarketStructure(selectedAsset, currentQuote.price);
   });
 
-  // Explicitly update kronosChartFeed state from real OHLCV when available, else deterministic baseline
+  // Explicitly update structureChartFeed state from real OHLCV when available, else deterministic baseline
   useEffect(() => {
     if (realOhlcvBars && realOhlcvBars.length >= 10) {
-      setKronosChartFeed(computeStructureFromBars(selectedAsset, realOhlcvBars, currentQuote.price));
+      setStructureChartFeed(computeStructureFromBars(selectedAsset, realOhlcvBars, currentQuote.price));
     } else {
-      setKronosChartFeed(analyzeDailyMarketStructure(selectedAsset, currentQuote.price));
+      setStructureChartFeed(analyzeDailyMarketStructure(selectedAsset, currentQuote.price));
     }
   }, [selectedAsset, currentQuote.price, realOhlcvBars]);
 
   // Historical candles series (real Yahoo Finance OHLCV across 5m/15m/1h/4h/1D when available)
   const candleSeries = useMemo<CandleBar[]>(() => {
     if (realOhlcvBars && realOhlcvBars.length >= 10) {
-      return kronosChartFeed.bars;
+      return structureChartFeed.bars;
     }
-    if (chartEngine === 'kronos_d3' || timeframe === '1D') {
-      return kronosChartFeed.bars;
+    if (chartEngine === 'structure_d3' || timeframe === '1D') {
+      return structureChartFeed.bars;
     }
 
     // Intraday historical bars fallback
@@ -466,9 +488,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       p = close;
     }
     return bars;
-  }, [currentQuote.price, selectedAsset, timeframe, chartEngine, kronosChartFeed, realOhlcvBars]);
+  }, [currentQuote.price, selectedAsset, timeframe, chartEngine, structureChartFeed, realOhlcvBars]);
 
-  // Derived Liquidity and Order-Flow metrics from the dynamic kronosChartFeed state
+  // Derived Liquidity and Order-Flow metrics from the dynamic structureChartFeed state
   const liquidityMetrics = useMemo(() => {
     const spot = currentQuote.price;
     const spec = getAssetSpec(selectedAsset, spot);
@@ -477,15 +499,15 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
 
     const highs = candleSeries.map((c) => c.high);
     const lows = candleSeries.map((c) => c.low);
-    const sessionHigh = highs.length > 0 ? Math.max(...highs) : kronosChartFeed.sessionHigh;
-    const sessionLow = lows.length > 0 ? Math.min(...lows) : kronosChartFeed.sessionLow;
-    const currentVwap = candleSeries[candleSeries.length - 1]?.vwap || kronosChartFeed.currentVwap;
+    const sessionHigh = highs.length > 0 ? Math.max(...highs) : structureChartFeed.sessionHigh;
+    const sessionLow = lows.length > 0 ? Math.min(...lows) : structureChartFeed.sessionLow;
+    const currentVwap = candleSeries[candleSeries.length - 1]?.vwap || structureChartFeed.currentVwap;
 
     const bslDistancePips = Number(((sessionHigh - spot) / pipUnit).toFixed(1));
     const sslDistancePips = Number(((spot - sessionLow) / pipUnit).toFixed(1));
 
     // Daily Fair Value Gaps from active pair feed
-    const bullishFvg = kronosChartFeed.bullishFvg || {
+    const bullishFvg = structureChartFeed.bullishFvg || {
       top: Number((spot * 0.995).toFixed(decimals)),
       bottom: Number((spot * 0.990).toFixed(decimals)),
       type: 'BULLISH',
@@ -493,7 +515,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       candleIndex: 20,
       dateStr: 'Daily'
     };
-    const bearishFvg = kronosChartFeed.bearishFvg || {
+    const bearishFvg = structureChartFeed.bearishFvg || {
       top: Number((spot * 1.012).toFixed(decimals)),
       bottom: Number((spot * 1.006).toFixed(decimals)),
       type: 'BEARISH',
@@ -512,7 +534,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       bearishFvg,
       structureState: spot >= currentVwap ? 'BULLISH_ORDER_FLOW' : 'BEARISH_ORDER_FLOW'
     };
-  }, [candleSeries, currentQuote.price, selectedAsset, kronosChartFeed]);
+  }, [candleSeries, currentQuote.price, selectedAsset, structureChartFeed]);
 
   // Auto-align Technical Terminal tradeDirection with Macro Verdict unless user manually toggles
   useEffect(() => {
@@ -555,9 +577,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     };
   }, [accountSize, riskPercent, customStopDistance, auditEntry, auditSl, selectedAsset, auditResult]);
 
-  // Render D3 SVG Candlestick & Institutional ICT / Kronos Overlay Chart
+  // Render D3 SVG Candlestick & Market Structure Overlay Chart
   useEffect(() => {
-    if (chartEngine !== 'kronos_d3') return;
+    if (chartEngine !== 'structure_d3') return;
     if (!chartSvgRef.current || candleSeries.length === 0) return;
 
     const svg = d3.select(chartSvgRef.current);
@@ -578,25 +600,10 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     const innerWidth = width - margin.left - margin.right;
     const innerHeight = height - margin.top - margin.bottom;
 
-    // Background defs and gradients
-    const defs = svg.append('defs');
-
-    // Kronos Fan Gradient
-    const coneGrad = defs
-      .append('linearGradient')
-      .attr('id', 'kronosConeD3Grad')
-      .attr('x1', '0%')
-      .attr('y1', '0%')
-      .attr('x2', '100%')
-      .attr('y2', '0%');
-    coneGrad.append('stop').attr('offset', '0%').attr('stop-color', '#A855F7').attr('stop-opacity', isLight ? 0.35 : 0.45);
-    coneGrad.append('stop').attr('offset', '100%').attr('stop-color', '#38BDF8').attr('stop-opacity', isLight ? 0.08 : 0.12);
-
     const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
 
-    // X Scale: band scale for candles, reserving room for forward forecast cone
-    const forecastStepCount = showKronosCone ? 8 : 0;
-    const totalSlots = candleSeries.length + forecastStepCount;
+    // X Scale: band scale for candles
+    const totalSlots = candleSeries.length;
     const slotDomain = Array.from({ length: totalSlots }, (_, i) => String(i));
 
     const xScale = d3
@@ -788,63 +795,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
         .attr('fill', '#F59E0B');
     }
 
-    // 4. Kronos Probabilistic Trajectory Fan Cone (Forward Projection)
-    if (showKronosCone) {
-      const lastIdx = candleSeries.length - 1;
-      const startX = (xScale(String(lastIdx)) || 0) + xScale.bandwidth() / 2;
-      const spot = currentQuote.price;
-      const volRate = getAssetSpec(selectedAsset, spot).kronosConeVolRate;
-
-      const upperPoints: [number, number][] = [[startX, yScale(spot)]];
-      const lowerPoints: [number, number][] = [[startX, yScale(spot)]];
-      const medianPoints: [number, number][] = [[startX, yScale(spot)]];
-
-      for (let s = 1; s <= forecastStepCount; s++) {
-        const slotIdx = lastIdx + s;
-        const xPos = (xScale(String(slotIdx)) || 0) + xScale.bandwidth() / 2;
-        const spread = spot * volRate * Math.sqrt(s) * 1.5;
-        const drift = tradeDirection === 'Buy' ? spot * volRate * s * 0.4 : -spot * volRate * s * 0.4;
-
-        upperPoints.push([xPos, yScale(spot + drift + spread)]);
-        lowerPoints.push([xPos, yScale(spot + drift - spread)]);
-        medianPoints.push([xPos, yScale(spot + drift)]);
-      }
-
-      // Shaded Cone Area
-      const conePolygon = [...upperPoints, ...lowerPoints.reverse()];
-      const pathData = 'M' + conePolygon.map((p) => p.join(',')).join('L') + 'Z';
-
-      g.append('path')
-        .attr('d', pathData)
-        .attr('fill', 'url(#kronosConeD3Grad)')
-        .attr('stroke', '#A855F7')
-        .attr('stroke-width', 1)
-        .attr('stroke-dasharray', '3,3');
-
-      // Center Forecast Trajectory
-      const medianLine = d3.line<[number, number]>().x((d) => d[0]).y((d) => d[1]).curve(d3.curveMonotoneX);
-      g.append('path')
-        .datum(medianPoints)
-        .attr('fill', 'none')
-        .attr('stroke', '#38BDF8')
-        .attr('stroke-width', 1.8)
-        .attr('stroke-dasharray', '5,3')
-        .attr('d', medianLine);
-
-      // Trajectory Label
-      const endMedian = medianPoints[medianPoints.length - 1];
-      g.append('text')
-        .attr('x', endMedian[0] - 8)
-        .attr('y', endMedian[1] - 8)
-        .attr('fill', tradeDirection === 'Sell' ? '#FDA4AF' : '#C084FC')
-        .attr('font-size', '9.5px')
-        .attr('font-family', 'monospace')
-        .attr('font-weight', 'bold')
-        .attr('text-anchor', 'end')
-        .text(`Kronos Cone (${tradeDirection === 'Buy' ? 'Bullish' : 'Bearish'} ±1.5σ)`);
-    }
-
-    // 5. Candlesticks (Wick + Body)
+    // 4. Candlesticks (Wick + Body)
     candleSeries.forEach((bar, i) => {
       const x = (xScale(String(i)) || 0) + xScale.bandwidth() / 2;
       const isUp = bar.close >= bar.open;
@@ -1003,11 +954,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
     showVwap,
     showFvg,
     showLiquidityLevels,
-    showKronosCone,
     theme,
-    tradeDirection,
     liquidityMetrics,
-    kronosChartFeed
+    structureChartFeed
   ]);
 
   const handleQuickLogTrade = () => {
@@ -1067,7 +1016,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 </span>
               </div>
               <p className="hidden sm:block text-xs text-slate-400 font-medium">
-                TradingView multi-timeframe charts, Fair Value Gaps (FVG), Session VWAP, and Kronos volatility cones.
+                TradingView multi-timeframe charts, Fair Value Gaps (FVG), and Session VWAP.
               </p>
             </div>
           </div>
@@ -1221,7 +1170,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
       {activeTab === 'chart' && (
         <div className="space-y-3 sm:space-y-4">
           <div className="bg-[#0E131F] border border-white/10 rounded-2xl p-3 sm:p-5 space-y-3 shadow-md">
-            {/* Chart Toolbar: Dual Mode Engine (TradingView vs Kronos D3) + Timeframes */}
+            {/* Chart Toolbar: Dual Mode Engine (TradingView vs FVG Structure D3) + Timeframes */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/10 pb-3">
               <div className="flex items-center gap-2 flex-wrap">
                 {/* Engine Selector */}
@@ -1241,22 +1190,22 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                   <button
                     type="button"
                     onClick={() => {
-                      setChartEngine('kronos_d3');
+                      setChartEngine('structure_d3');
                       setTimeframe('1D');
                     }}
                     className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1.5 ${
-                      chartEngine === 'kronos_d3'
+                      chartEngine === 'structure_d3'
                         ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Kronos / FVG Overlay</span>
+                    <Layers className="w-3 h-3" />
+                    <span>FVG / Liquidity</span>
                   </button>
                 </div>
 
-                {/* Timeframe selector: Locked to 1D Daily for Kronos to preserve TradingView market structure; Multi-timeframe for TradingView */}
-                {chartEngine === 'kronos_d3' ? (
+                {/* Timeframe selector: Locked to 1D Daily for FVG Structure overlay; Multi-timeframe for TradingView */}
+                {chartEngine === 'structure_d3' ? (
                   <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs font-mono text-amber-300">
                     <span className="font-bold px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] tracking-wide">
                       1D
@@ -1282,8 +1231,8 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 )}
               </div>
 
-              {/* D3 Overlays (Visible when Kronos D3 engine is active) */}
-              {chartEngine === 'kronos_d3' && (
+              {/* D3 Overlays (Visible when FVG / Liquidity D3 engine is active) */}
+              {chartEngine === 'structure_d3' && (
                 <div className="flex items-center gap-1.5 flex-wrap text-xs">
                   <button
                     type="button"
@@ -1312,20 +1261,11 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                   >
                     BSL/SSL
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowKronosCone(!showKronosCone)}
-                    className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono transition cursor-pointer ${
-                      showKronosCone ? 'bg-purple-500/20 border-purple-500/40 text-purple-300 font-bold' : 'bg-white/5 border-white/10 text-slate-400'
-                    }`}
-                  >
-                    K-Cone (±1.5σ)
-                  </button>
                 </div>
               )}
             </div>
 
-            {/* CHART CANVAS: TRADINGVIEW ADVANCED WIDGET OR KRONOS D3 CANVAS */}
+            {/* CHART CANVAS: TRADINGVIEW ADVANCED WIDGET OR FVG STRUCTURE D3 CANVAS */}
             {chartEngine === 'tradingview' ? (
               <TradingViewWidget
                 symbol={selectedAsset}
@@ -1345,14 +1285,13 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 }`}>
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="flex items-center gap-1 font-bold text-amber-400">
-                      <Sparkles className="w-3 h-3 text-amber-400" />
+                      <Layers className="w-3 h-3 text-amber-400" />
                       {timeframe} Market Structure ({ohlcvSourceLabel})
                     </span>
                     <span className="text-slate-500">•</span>
                     <span className="text-emerald-500 font-semibold">Green: Discount FVG</span>
                     <span className="text-rose-500 font-semibold">Red: Premium FVG</span>
                     <span className="text-amber-500 font-semibold">Yellow: VWAP</span>
-                    <span className="text-purple-400 font-semibold">Purple: Kronos Forecast Cone</span>
                   </div>
                   <span className="text-[10px] text-sky-400 font-mono hidden md:inline">
                     {currentQuote.symbol}: {currentQuote.symbol.includes('02Y') || currentQuote.symbol.includes('10Y') ? `${currentQuote.price.toFixed(2)}%` : currentQuote.price.toLocaleString()}
@@ -1423,7 +1362,10 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
                 )}
                 <button
                   type="button"
-                  onClick={() => setIsAuditorModalOpen(true)}
+                  onClick={() => {
+                    setActiveTab('auditor');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
                   className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-xs font-bold text-indigo-300 transition cursor-pointer flex items-center gap-1.5"
                 >
                   <Shield className="w-3.5 h-3.5" />
@@ -1443,42 +1385,7 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
         </div>
       )}
 
-      {/* 2. KRONOS QUANT PROBABILISTIC FAN */}
-      {activeTab === 'kronos' && (
-        <div className="space-y-4">
-          <div className="bg-[#0E131F] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4 shadow-md">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
-              <div>
-                <span className="text-[10px] font-mono uppercase tracking-widest font-extrabold text-[#B388FF] bg-[#7C4DFF]/15 border border-[#7C4DFF]/30 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-[#B388FF]" />
-                  Kronos Neural Foundation Model
-                </span>
-                <h3 className="text-sm sm:text-base font-bold text-white mt-1">
-                  Autoregressive K-Line Trajectory Fan ({currentQuote.name})
-                </h3>
-              </div>
-              <span className="text-xs font-mono text-slate-400">
-                Regime: <strong className="text-white">{sharedMacro.activeRegime}</strong> · Macro Bias:{' '}
-                <strong className={macroVerdict.macroBias === 'Bullish' ? 'text-emerald-400' : macroVerdict.macroBias === 'Bearish' ? 'text-rose-400' : 'text-amber-400'}>
-                  {macroVerdict.macroBias}
-                </strong>
-              </span>
-            </div>
-
-            <KronosTrajectoryCanvas
-              asset={selectedAsset}
-              currentPrice={currentQuote.price}
-              macroBias={isManualDirectionOverride ? (tradeDirection === 'Buy' ? 'Bullish' : 'Bearish') : macroVerdict.macroBias}
-              regime={sharedMacro.activeRegime}
-              onSelectSafeStopLoss={(safeSl) => {
-                setAuditSl(safeSl);
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* 3. LIQUIDITY & FAIR VALUE GAPS FORENSICS */}
+      {/* 2. LIQUIDITY & FAIR VALUE GAPS FORENSICS */}
       {activeTab === 'liquidity' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1864,10 +1771,9 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
         id="technical-navigation-bar"
         className="fixed bottom-0 left-0 w-full bg-[#0B0E14]/90 backdrop-blur-xl border-t border-white/[0.07] py-1.5 px-2 z-20 shadow-[0_-8px_30px_rgba(0,0,0,0.6)]"
       >
-        <div className="max-w-lg mx-auto grid grid-cols-6 gap-1 items-center">
+        <div className="max-w-lg mx-auto grid grid-cols-5 gap-1 items-center">
           {[
             { tabId: 'chart', icon: BarChart3, label: 'Chart' },
-            { tabId: 'kronos', icon: Sparkles, label: 'Kronos' },
             { tabId: 'liquidity', icon: Layers, label: 'Liquidity' },
             { tabId: 'auditor', icon: Shield, label: 'Auditor' },
             { tabId: 'sizer', icon: DollarSign, label: 'Sizer' },
@@ -1908,24 +1814,6 @@ export const TechnicalTerminalDashboard: React.FC<TechnicalTerminalDashboardProp
           })}
         </div>
       </div>
-
-      {/* Kronos Pre-Trade Stop Loss Auditor Modal */}
-      {isAuditorModalOpen && (
-        <KronosRiskAuditor
-          asset={selectedAsset}
-          direction={tradeDirection}
-          entryPrice={auditEntry}
-          stopLoss={auditSl}
-          takeProfit={auditTp}
-          timeframe={timeframe}
-          macroBias={isManualDirectionOverride ? (tradeDirection === 'Buy' ? 'Bullish' : 'Bearish') : macroVerdict.macroBias}
-          onApplySafeStop={(safeSl) => {
-            setAuditSl(safeSl);
-            setIsAuditorModalOpen(false);
-          }}
-          onClose={() => setIsAuditorModalOpen(false)}
-        />
-      )}
     </div>
   );
 };

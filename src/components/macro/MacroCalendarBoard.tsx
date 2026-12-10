@@ -413,111 +413,119 @@ export const MacroCalendarBoard: React.FC<MacroCalendarBoardProps> = ({
         </div>
 
         {/* Right Controls: Layout Switcher + Data Source + Utilities */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Calendar vs List view switcher */}
-          <div className="inline-flex items-center bg-black/40 border border-white/10 p-0.5 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setLayoutMode('calendar')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-                layoutMode === 'calendar' ? 'bg-[#7C4DFF] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Calendar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLayoutMode('list')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-                layoutMode === 'list' ? 'bg-[#7C4DFF] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <ListIcon className="w-3.5 h-3.5" />
-              <span>List</span>
-            </button>
-          </div>
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-1.5 flex-wrap">
+            {/* Calendar vs List view switcher */}
+            <div className="inline-flex items-center bg-black/40 border border-white/10 p-0.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('calendar')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                  layoutMode === 'calendar' ? 'bg-[#7C4DFF] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Calendar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('list')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                  layoutMode === 'list' ? 'bg-[#7C4DFF] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <ListIcon className="w-3.5 h-3.5" />
+                <span>List</span>
+              </button>
+            </div>
 
-          {/* Core vs Full Feed Toggle */}
-          <div className="inline-flex items-center bg-black/40 border border-white/10 p-0.5 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setCalendarViewMode('CORE_19_PHASE')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                calendarViewMode === 'CORE_19_PHASE'
-                  ? 'bg-white/15 text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Tier-1 ({events.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setCalendarViewMode('FULL_LIVE_FEED')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                calendarViewMode === 'FULL_LIVE_FEED'
-                  ? 'bg-white/15 text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Full Feed ({liveWeeklyFeed.length || '60+'})
-            </button>
+            {/* Core vs Full Feed Toggle */}
+            <div className="inline-flex items-center bg-black/40 border border-white/10 p-0.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('CORE_19_PHASE')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                  calendarViewMode === 'CORE_19_PHASE'
+                    ? 'bg-white/15 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Tier-1 ({events.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('FULL_LIVE_FEED')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                  calendarViewMode === 'FULL_LIVE_FEED'
+                    ? 'bg-white/15 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Full Feed ({liveWeeklyFeed.length || '60+'})
+              </button>
+            </div>
           </div>
 
           {/* Quick Utility Buttons */}
-          <button
-            type="button"
-            onClick={() => setShowFilterBar((prev) => !prev)}
-            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-              showFilterBar || activeFiltersCount > 0
-                ? 'bg-[#7C4DFF]/20 border-[#7C4DFF]/40 text-[#D8B4FE]'
-                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-300'
-            }`}
-            title="Toggle search & date filters"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Filters{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}</span>
-          </button>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowFilterBar((prev) => !prev)}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                showFilterBar || activeFiltersCount > 0
+                  ? 'bg-[#7C4DFF]/20 border-[#7C4DFF]/40 text-[#D8B4FE]'
+                  : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-300'
+              }`}
+              title="Toggle search & date filters"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span>Filters{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenAiDispatch}
-            className="px-2.5 py-1.5 rounded-xl bg-[#7C4DFF]/20 hover:bg-[#7C4DFF]/30 border border-[#7C4DFF]/40 text-[11px] font-bold text-white transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
-            title="Executive AI Daily Macro Dispatch"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-[#B388FF]" />
-            <span className="hidden sm:inline">AI Dispatch</span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenAiDispatch}
+              className="px-2.5 py-1.5 rounded-xl bg-[#7C4DFF]/20 hover:bg-[#7C4DFF]/30 border border-[#7C4DFF]/40 text-[11px] font-bold text-white transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              title="Executive AI Daily Macro Dispatch"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#B388FF] shrink-0" />
+              <span className="sm:hidden">AI Brief</span>
+              <span className="hidden sm:inline">AI Dispatch</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenBlsModal}
-            className="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
-            title="BLS Official RSS 2.0 Feed"
-          >
-            <Landmark className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="hidden md:inline">BLS RSS</span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenBlsModal}
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              title="BLS Official RSS 2.0 Feed"
+            >
+              <Landmark className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="md:hidden">BLS</span>
+              <span className="hidden md:inline">BLS RSS</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenCheatSheet}
-            className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-[11px] font-semibold text-sky-300 transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
-            title="Session Execution Cheat Sheet"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden md:inline">Cheat Sheet</span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenCheatSheet}
+              className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-[11px] font-semibold text-sky-300 transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              title="Session Execution Cheat Sheet"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="md:hidden">Guide</span>
+              <span className="hidden md:inline">Cheat Sheet</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onSyncFeed}
-            disabled={isFetchingFeed}
-            className="p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
-            title="Sync Live Official Calendar"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isFetchingFeed ? 'animate-spin' : ''}`} />
-          </button>
+            <button
+              type="button"
+              onClick={onSyncFeed}
+              disabled={isFetchingFeed}
+              aria-label="Sync Live Official Calendar"
+              className="p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+              title="Sync Live Official Calendar"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isFetchingFeed ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
       </div>
 
