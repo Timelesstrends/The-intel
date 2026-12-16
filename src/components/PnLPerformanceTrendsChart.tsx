@@ -28,6 +28,22 @@ export default function PnLPerformanceTrendsChart({
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [containerWidth, setContainerWidth] = useState(600);
+  const [isLightMode, setIsLightMode] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('light-theme')
+  );
+
+  useEffect(() => {
+    const syncTheme = () => {
+      setIsLightMode(document.documentElement.classList.contains('light-theme'));
+    };
+    window.addEventListener('trademind-theme-changed', syncTheme);
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => {
+      window.removeEventListener('trademind-theme-changed', syncTheme);
+      obs.disconnect();
+    };
+  }, []);
 
   const hasNoRealTrades = trades.length === 0;
 
@@ -210,8 +226,8 @@ export default function PnLPerformanceTrendsChart({
       .attr('x2', chartWidth)
       .attr('y1', d => yCumulativeScale(d))
       .attr('y2', d => yCumulativeScale(d))
-      .attr('stroke', '#ffffff')
-      .attr('stroke-opacity', 0.03)
+      .attr('stroke', isLightMode ? '#0F172A' : '#ffffff')
+      .attr('stroke-opacity', isLightMode ? 0.08 : 0.03)
       .attr('stroke-width', 0.75)
       .attr('stroke-dasharray', '2 4');
 
@@ -221,8 +237,8 @@ export default function PnLPerformanceTrendsChart({
       .attr('x2', chartWidth)
       .attr('y1', yCumulativeScale(0))
       .attr('y2', yCumulativeScale(0))
-      .attr('stroke', '#ffffff')
-      .attr('stroke-opacity', 0.15)
+      .attr('stroke', isLightMode ? '#64748B' : '#ffffff')
+      .attr('stroke-opacity', isLightMode ? 0.35 : 0.15)
       .attr('stroke-width', 1)
       .attr('stroke-dasharray', '1 2');
 
@@ -330,7 +346,7 @@ export default function PnLPerformanceTrendsChart({
         .attr('x2', cx)
         .attr('y1', 0)
         .attr('y2', chartHeight)
-        .attr('stroke', '#ffffff')
+        .attr('stroke', isLightMode ? '#475569' : '#ffffff')
         .attr('stroke-width', 0.75)
         .attr('stroke-dasharray', '2.5 2.5')
         .attr('stroke-opacity', 0.4);
@@ -341,7 +357,7 @@ export default function PnLPerformanceTrendsChart({
         .attr('cy', cy)
         .attr('r', 5.5)
         .attr('fill', d.cumulativePnL >= 0 ? '#7C4DFF' : '#ef4444')
-        .attr('stroke', '#ffffff')
+        .attr('stroke', isLightMode ? '#0F172A' : '#ffffff')
         .attr('stroke-width', 1.5)
         .style('box-shadow', '0 0 10px rgba(124,77,255,0.5)');
 
@@ -352,12 +368,12 @@ export default function PnLPerformanceTrendsChart({
         .attr('width', barWidth + 2)
         .attr('height', Math.max(1, Math.abs(yDailyScale(d.dayPnL) - yDailyScale(0))) + 2)
         .attr('fill', 'none')
-        .attr('stroke', '#ffffff')
+        .attr('stroke', isLightMode ? '#0F172A' : '#ffffff')
         .attr('stroke-width', 0.75)
         .attr('stroke-opacity', 0.85);
     }
 
-  }, [chartData, containerWidth, hoveredIdx]);
+  }, [chartData, containerWidth, hoveredIdx, isLightMode]);
 
   // Interactive event listener to locate the closest day based on mouse positioning
   const handleMouseMove = (event: React.MouseEvent<SVGSVGElement> | React.TouchEvent<SVGSVGElement>) => {

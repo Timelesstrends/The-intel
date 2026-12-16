@@ -144,17 +144,39 @@ export default function App() {
 
   const isGuestProfile = !activeProfile || activeProfile.userId === 'u_guest' || activeProfile.userId === 'u1';
 
-  // Apply light-theme class to HTML root element whenever theme changes
+  // Apply light-theme class to HTML & body whenever theme changes, and keep meta theme-color synced
   useEffect(() => {
     const isLight = displayPreferences.theme === 'light';
     if (isLight) {
       document.documentElement.classList.add('light-theme');
+      document.body.classList.add('light-theme');
       document.documentElement.setAttribute('data-theme', 'light');
     } else {
       document.documentElement.classList.remove('light-theme');
+      document.body.classList.remove('light-theme');
       document.documentElement.setAttribute('data-theme', 'dark');
     }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isLight ? '#F1F5F9' : '#07090E');
+    }
     localStorage.setItem('trademind_theme', displayPreferences.theme);
+  }, [displayPreferences.theme]);
+
+  // Listen for theme toggles triggered from sibling components (e.g. SettingsTab)
+  useEffect(() => {
+    const onThemeEvent = (e: Event) => {
+      const nextTheme = (e as CustomEvent<'dark' | 'light'>).detail;
+      if (nextTheme && nextTheme !== displayPreferences.theme) {
+        setDisplayPreferences((prev) => {
+          const updated = { ...prev, theme: nextTheme };
+          localStorage.setItem('trademind_display_prefs', JSON.stringify(updated));
+          return updated;
+        });
+      }
+    };
+    window.addEventListener('trademind-theme-changed', onThemeEvent);
+    return () => window.removeEventListener('trademind-theme-changed', onThemeEvent);
   }, [displayPreferences.theme]);
 
   const handleToggleTheme = () => {
@@ -226,8 +248,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col antialiased selection:bg-[#7C4DFF]/25 selection:text-white relative overflow-x-hidden">
-      {/* Ambient Top Radial Glow for Seamless Depth */}
-      <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-5xl h-36 bg-[radial-gradient(ellipse_80%_100%_at_50%_-15%,rgba(124,77,255,0.12)_0%,transparent_75%)] z-0" />
+      {/* Ambient Top Radial Glow for Seamless Depth (Dark Mode only) */}
+      {displayPreferences.theme !== 'light' && (
+        <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-5xl h-36 bg-[radial-gradient(ellipse_80%_100%_at_50%_-15%,rgba(124,77,255,0.12)_0%,transparent_75%)] z-0" />
+      )}
 
       {/* Unified Glassmorphic Top Navigation Bar */}
       <header className="sticky top-0 z-40 w-full overflow-x-hidden backdrop-blur-2xl bg-[#07090E]/90 border-b border-white/[0.06] shadow-[0_4px_24px_-4px_rgba(0,0,0,0.45)]">

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Brain, Activity, Clock, TrendingUp, Info } from 'lucide-react';
 import { Trade, CheckIn } from '../types';
 
@@ -9,6 +9,22 @@ interface EmotionalEvolutionChartProps {
 
 export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalEvolutionChartProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [isLightMode, setIsLightMode] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('light-theme')
+  );
+
+  useEffect(() => {
+    const syncTheme = () => {
+      setIsLightMode(document.documentElement.classList.contains('light-theme'));
+    };
+    window.addEventListener('trademind-theme-changed', syncTheme);
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => {
+      window.removeEventListener('trademind-theme-changed', syncTheme);
+      obs.disconnect();
+    };
+  }, []);
 
   // --- COMPUTE 30 DAYS HISTORICAL BCI & EMOTIONS ---
   const calculateStreakForDate = (targetDateStr: string, historicalCheckIns: CheckIn[]): number => {
@@ -280,7 +296,7 @@ export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalE
           <span>Greed/Excitement ({dbData[dbData.length - 1].excitement}%)</span>
         </span>
         <span className="flex items-center gap-1 text-white ml-auto font-bold font-mono">
-          <span className="w-3 h-0.5 bg-white inline-block relative -top-0.5" />
+          <span className={`w-3 h-0.5 inline-block relative -top-0.5 ${isLightMode ? 'bg-slate-800' : 'bg-white'}`} />
           <span className="text-[8px] px-1 bg-[#161618] border border-white/5 rounded">BCI Trend</span>
         </span>
       </div>
@@ -294,9 +310,9 @@ export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalE
           onMouseLeave={() => setHoveredIdx(null)}
         >
           {/* Background Grids */}
-          <line x1="0" y1={chartTop} x2={width} y2={chartTop} stroke="#222" strokeWidth="0.5" strokeDasharray="1 4" />
-          <line x1="0" y1={chartBottom - chartHeight * 0.5} x2={width} y2={chartBottom - chartHeight * 0.5} stroke="#222" strokeWidth="0.5" strokeDasharray="1 4" />
-          <line x1="0" y1={chartBottom} x2={width} y2={chartBottom} stroke="#333" strokeWidth="0.5" />
+          <line x1="0" y1={chartTop} x2={width} y2={chartTop} stroke={isLightMode ? '#E2E8F0' : '#222'} strokeWidth="0.75" strokeDasharray="1 4" />
+          <line x1="0" y1={chartBottom - chartHeight * 0.5} x2={width} y2={chartBottom - chartHeight * 0.5} stroke={isLightMode ? '#E2E8F0' : '#222'} strokeWidth="0.75" strokeDasharray="1 4" />
+          <line x1="0" y1={chartBottom} x2={width} y2={chartBottom} stroke={isLightMode ? '#CBD5E1' : '#333'} strokeWidth="0.75" />
 
           {/* Render Area Bands */}
           <path d={flowPath} fill="#a885ff" fillOpacity="0.18" stroke="#a885ff" strokeWidth="0.5" strokeOpacity="0.3" />
@@ -307,11 +323,11 @@ export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalE
           {/* Render BCI overlay Trend Line */}
           <polyline
             fill="none"
-            stroke="#ffffff"
+            stroke={isLightMode ? '#1E293B' : '#ffffff'}
             strokeWidth="2"
             strokeLinecap="round"
             points={bciPoints}
-            className="filter drop-shadow-[0_2px_4px_rgba(255,255,255,0.15)]"
+            className={isLightMode ? '' : 'filter drop-shadow-[0_2px_4px_rgba(255,255,255,0.15)]'}
           />
 
           {/* Dotted cursor guide */}
@@ -321,7 +337,7 @@ export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalE
               y1={chartTop}
               x2={hoveredIdx * xStep}
               y2={chartBottom}
-              stroke="#ffffff"
+              stroke={isLightMode ? '#475569' : '#ffffff'}
               strokeWidth="0.75"
               strokeDasharray="2 2"
               strokeOpacity="0.6"
@@ -335,8 +351,8 @@ export default function EmotionalEvolutionChart({ trades, checkIns }: EmotionalE
                 cx={hoveredIdx * xStep}
                 cy={bciYScale(activeDay.bci)}
                 r="4.5"
-                fill="#a885ff"
-                stroke="#ffffff"
+                fill="#7C4DFF"
+                stroke={isLightMode ? '#0F172A' : '#ffffff'}
                 strokeWidth="1.5"
                 className="animate-pulse"
               />
