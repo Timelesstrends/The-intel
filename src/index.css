@@ -127,12 +127,21 @@ body.light-theme,
   color: #0F172A !important;
 }
 
+/* Page Canvases (Root App Shell, Guard/Journal Viewport, Auth & Onboarding) */
 .light-theme #app-main-viewport,
 .light-theme main,
+.light-theme .bg-dark-bg,
+.light-theme .bg-\[\#07090E\],
 .light-theme .min-h-screen.bg-\[\#07090E\],
 .light-theme .min-h-screen.bg-\[\#0D1117\],
 .light-theme .min-h-screen.bg-\[\#0B0E14\] {
   background-color: #F1F5F9 !important;
+  color: #0F172A !important;
+}
+
+/* Overlay Drawers using bg-dark-bg/95 */
+.light-theme .bg-dark-bg\/95 {
+  background-color: rgba(255, 255, 255, 0.98) !important;
   color: #0F172A !important;
 }
 
@@ -164,16 +173,30 @@ body.light-theme,
   background-color: #F1F5F9 !important;
 }
 
-/* Tier 1: Primary Elevated Cards & Containers -> Crisp White */
+/* Tier 1: Primary Elevated Cards, Floating Pills & Containers -> Crisp White */
 .light-theme .bg-card-bg,
+.light-theme .bg-card-bg\/40,
+.light-theme .bg-card-bg\/60,
+.light-theme .bg-card-bg\/65,
+.light-theme .bg-card-bg\/95,
 .light-theme .bg-\[\#0E131F\],
+.light-theme .bg-\[\#0E131F\]\/90,
 .light-theme .bg-\[\#12151C\],
 .light-theme .bg-\[\#101216\],
+.light-theme .bg-\[\#101216\]\/40,
+.light-theme .bg-\[\#101216\]\/60,
 .light-theme .bg-\[\#10131A\],
+.light-theme .bg-\[\#10131A\]\/95,
 .light-theme .bg-\[\#121622\],
 .light-theme .bg-\[\#161B22\],
+.light-theme .bg-\[\#161B22\]\/50,
+.light-theme .bg-\[\#161B22\]\/60,
+.light-theme .bg-\[\#161B22\]\/65,
+.light-theme .bg-\[\#161B22\]\/80,
+.light-theme .bg-\[\#161B22\]\/95,
 .light-theme .bg-\[\#18181b\],
 .light-theme .bg-\[\#0B0E14\],
+.light-theme .bg-\[\#0B0E14\]\/90,
 .light-theme .bg-\[\#0B0F19\],
 .light-theme .bg-\[\#090C12\],
 .light-theme .bg-\[\#0D1117\],
@@ -181,9 +204,7 @@ body.light-theme,
 .light-theme .bg-\[\#0C0C0E\],
 .light-theme .bg-\[\#0c0c0e\],
 .light-theme .bg-\[\#0c0c0e\]\/95,
-.light-theme .bg-\[\#0B0E14\]\/90,
 .light-theme .bg-\[\#07090E\]\/90,
-.light-theme .bg-\[\#0E131F\]\/90,
 .light-theme .bg-slate-950,
 .light-theme .bg-slate-950\/90,
 .light-theme .bg-slate-950\/80,
@@ -205,16 +226,31 @@ body.light-theme,
   box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.06), 0 1px 2px -1px rgba(15, 23, 42, 0.04) !important;
 }
 
+/* Hover States for Primary Dark Cards/Pills */
+.light-theme .hover\:bg-\[\#1C2331\]:hover,
+.light-theme .hover\:bg-\[\#161B22\]\/95:hover,
+.light-theme .hover\:bg-neutral-800:hover {
+  background-color: #F1F5F9 !important;
+  color: #0F172A !important;
+}
+
 /* Tier 2: Nested Inset Wells / Metric Boxes / Chart Canvases -> Soft Cool Slate */
+.light-theme .bg-card-bg .bg-dark-bg,
+.light-theme .bg-dark-bg\/40,
+.light-theme .bg-dark-bg\/80,
 .light-theme .bg-\[\#161618\],
 .light-theme .bg-\[\#121214\],
+.light-theme .bg-\[\#121214\]\/60,
 .light-theme .bg-\[\#17171a\],
 .light-theme .bg-\[\#171E30\],
 .light-theme .bg-\[\#1A1E29\],
+.light-theme .bg-\[\#1A1E29\]\/30,
 .light-theme .bg-\[\#1C2331\],
 .light-theme .bg-\[\#1D2433\],
 .light-theme .bg-\[\#1E1112\],
 .light-theme .bg-\[\#1F2937\],
+.light-theme .bg-\[\#1F2937\]\/50,
+.light-theme .bg-\[\#1F2937\]\/90,
 .light-theme .bg-\[\#0A0C10\],
 .light-theme .bg-\[\#0A0E17\],
 .light-theme .bg-\[\#0a1128\],
@@ -222,6 +258,8 @@ body.light-theme,
 .light-theme .bg-slate-800,
 .light-theme .bg-slate-750,
 .light-theme .bg-slate-700,
+.light-theme .bg-slate-700\/45,
+.light-theme .bg-neutral-800,
 .light-theme .bg-black\/10,
 .light-theme .bg-black\/15,
 .light-theme .bg-black\/20,
@@ -237,11 +275,26 @@ body.light-theme,
 .light-theme .bg-black\/75,
 .light-theme .bg-black\/80,
 .light-theme .bg-black\/85,
-.light-theme .bg-black\/90 {
+.light-theme .bg-black\/90,
+.light-theme pre.bg-black,
+.light-theme kbd.bg-black {
   background-color: #F8FAFC !important;
   border-color: #E2E8F0 !important;
   color: #0F172A !important;
   box-shadow: none !important;
+}
+
+.light-theme pre.bg-black {
+  color: #047857 !important;
+}
+
+/* Toggle Switch Thumbs (in SettingsTab) */
+.light-theme button.rounded-full .w-4.h-4.bg-slate-950.rounded-full {
+  background-color: #64748B !important;
+  border-color: transparent !important;
+}
+.light-theme button.bg-brand-green.rounded-full .w-4.h-4.bg-slate-950.rounded-full {
+  background-color: #FFFFFF !important;
 }
 
 /* Keep Fullscreen Modal Backdrop Scrims Dark Translucent */
@@ -300,34 +353,59 @@ body.light-theme,
 }
 
 /* Hairline Borders */
+.light-theme .border-white\/25,
+.light-theme .border-white\/20,
 .light-theme .border-white\/15,
 .light-theme .border-white\/10,
 .light-theme .border-white\/5,
-.light-theme .border-white\/20,
+.light-theme .border-white\/\[0\.1\],
 .light-theme .border-white\/\[0\.08\],
 .light-theme .border-white\/\[0\.07\],
 .light-theme .border-white\/\[0\.06\],
 .light-theme .border-white\/\[0\.05\],
+.light-theme .border-white\/\[0\.04\],
+.light-theme .border-white\/\[0\.03\],
 .light-theme .border-border-color,
+.light-theme .border-border-color\/30,
+.light-theme .border-border-color\/40,
+.light-theme .border-border-color\/45,
+.light-theme .border-border-color\/60,
+.light-theme .border-border-color\/65,
+.light-theme .border-border-color\/80,
+.light-theme .border-slate-800,
+.light-theme .border-slate-700,
+.light-theme .border-slate-700\/50,
+.light-theme .border-neutral-800,
+.light-theme .border-dark-bg,
+.light-theme .border-\[\#161B22\],
 .light-theme .divide-white\/5 > :not(:last-child),
 .light-theme .divide-white\/10 > :not(:last-child) {
   border-color: #E2E8F0 !important;
 }
 
-/* Subtle Translucent White Button Chips -> Light Slate Chips */
+/* Subtle Translucent White Button Chips & Toolbars -> Crisp Light Slate / White */
+.light-theme .bg-white\/\[0\.01\],
 .light-theme .bg-white\/\[0\.02\],
+.light-theme .bg-white\/\[0\.025\],
 .light-theme .bg-white\/\[0\.03\],
 .light-theme .bg-white\/\[0\.04\],
+.light-theme .bg-white\/\[0\.05\],
+.light-theme .bg-white\/2,
+.light-theme .bg-white\/3,
 .light-theme .bg-white\/5 {
-  background-color: #F1F5F9 !important;
+  background-color: #FFFFFF !important;
   border-color: #E2E8F0 !important;
   color: #334155 !important;
 }
 
 .light-theme .bg-white\/\[0\.06\],
+.light-theme .bg-white\/\[0\.07\],
 .light-theme .bg-white\/\[0\.08\],
+.light-theme .bg-white\/\[0\.1\],
+.light-theme .bg-white\/\[0\.12\],
 .light-theme .bg-white\/10,
-.light-theme .bg-white\/15 {
+.light-theme .bg-white\/15,
+.light-theme .bg-white\/20 {
   background-color: #E2E8F0 !important;
   border-color: #CBD5E1 !important;
   color: #0F172A !important;
@@ -347,33 +425,50 @@ body.light-theme,
   color: #0F172A !important;
 }
 
+.light-theme .text-white\/80 {
+  color: rgba(15, 23, 42, 0.85) !important;
+}
+
+.light-theme .text-white\/25,
+.light-theme .text-white\/20 {
+  color: #94A3B8 !important;
+}
+
 .light-theme .text-slate-100 {
   color: #0F172A !important;
 }
 
-.light-theme .text-slate-200 {
+.light-theme .text-slate-200,
+.light-theme .text-slate-205 {
   color: #1E293B !important;
 }
 
 .light-theme .text-slate-300,
 .light-theme .text-slate-350,
+.light-theme .text-slate-355,
 .light-theme .text-gray-300 {
   color: #334155 !important;
 }
 
 .light-theme .text-slate-400,
+.light-theme .text-slate-405,
 .light-theme .text-slate-450,
-.light-theme .text-gray-400 {
+.light-theme .text-gray-400,
+.light-theme .text-zinc-400 {
   color: #475569 !important;
 }
 
 .light-theme .text-slate-500,
-.light-theme .text-slate-600 {
+.light-theme .text-slate-505,
+.light-theme .text-slate-550,
+.light-theme .text-slate-600,
+.light-theme .text-slate-650 {
   color: #64748B !important;
 }
 
 .light-theme .hover\:text-white:hover,
-.light-theme .hover\:text-slate-200:hover {
+.light-theme .hover\:text-slate-200:hover,
+.light-theme .group:hover .group-hover\:text-white {
   color: #0F172A !important;
 }
 
@@ -471,7 +566,10 @@ body.light-theme,
 .light-theme .text-emerald-300,
 .light-theme .text-emerald-400,
 .light-theme .text-green-400,
-.light-theme .text-\[\#00E676\] {
+.light-theme .text-\[\#00E676\],
+.light-theme .text-\[\#00e676\],
+.light-theme .text-\[\#22C55E\],
+.light-theme .text-\[\#22C55E\]\/85 {
   color: #047857 !important;
 }
 
@@ -495,9 +593,12 @@ body.light-theme,
   color: #B45309 !important;
 }
 
+.light-theme .text-brand-green,
 .light-theme .text-\[\#B388FF\],
+.light-theme .text-\[\#b388ff\],
 .light-theme .text-\[\#D8B4FE\],
 .light-theme .text-\[\#a885ff\],
+.light-theme .text-\[\#9162ff\],
 .light-theme .text-purple-300,
 .light-theme .text-purple-400,
 .light-theme .text-violet-300,
